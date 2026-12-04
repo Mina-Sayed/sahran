@@ -5,6 +5,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"strings"
 	"testing"
 	"time"
@@ -348,5 +351,52 @@ func TestFindAgentsSkipsHelpers(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Fatalf("helpers must not count, got %+v", got)
+	}
+}
+
+func TestConcurrentModePersistence(t *testing.T) {
+	e := testEngine(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := e.SetMode([]string{"auto", "off", "on"}[i%3]); err != nil {
+				t.Errorf("SetMode: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got, want := loadConfig().Mode, e.getCfg().Mode; got != want {
+		t.Fatalf("disk mode %q != memory mode %q", got, want)
+	}
+}
+
+func TestCorruptConfigUsesDefaults(t *testing.T) {
+	testEngine(t)
+	if err := os.MkdirAll(filepath.Dir(configPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath(), []byte(`{"mode":"on","port":"bad"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadConfig(); got.Mode != "auto" || got.Port != 7878 {
+		t.Fatalf("partially applied invalid config: %+v", got)
+	}
+}
+
+func TestAgentCommandDoesNotExposeArguments(t *testing.T) {
+	readArgs = func(int) []string { return []string{"claude", "--token=private-value"} }
+	defer func() { readArgs = cmdArgs }()
+	got := findAgents([]proc{{123, "claude", 'S', 42}}, []string{"claude"}, nil, nil)
+	if len(got) != 1 || got[0].Cmd != "claude" {
+		t.Fatalf("unexpected command display: %+v", got)
+	}
+}
+
+func TestServerTimeouts(t *testing.T) {
+	s := testEngine(t).server("127.0.0.1:0")
+	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.WriteTimeout <= 0 || s.IdleTimeout <= 0 {
+		t.Fatal("server timeout missing")
 	}
 }

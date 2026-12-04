@@ -64,7 +64,7 @@ type Engine struct {
 
 	// loop-owned
 	inh         *inhibitor
-	paused      map[int]bool
+	paused      map[int]uint64
 	saverOn     bool
 	prevProfile string
 	cooling     bool
@@ -89,7 +89,7 @@ func newEngine(cfg Config) *Engine {
 		cfg:        cfg,
 		started:    time.Now(),
 		kick:       make(chan struct{}, 1),
-		paused:     map[int]bool{},
+		paused:     map[int]uint64{},
 		prevAgents: map[string]bool{},
 		dismissed:  map[int]uint64{},
 	}
@@ -148,15 +148,20 @@ func (e *Engine) SetMode(mode string) error {
 	}
 	e.mu.Lock()
 	changed := e.cfg.Mode != mode
-	e.cfg.Mode = mode
 	cfg := e.cfg
+	cfg.Mode = mode
+	if err := cfg.save(); err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	e.cfg = cfg
 	e.mu.Unlock()
 	if changed {
 		names := map[string]string{"auto": "Auto", "on": "Always awake", "off": "Off"}
 		e.log("info", "Mode set to "+names[mode]+".")
 	}
 	e.kickNow()
-	return cfg.save()
+	return nil
 }
 
 func (e *Engine) SetConfig(c Config) error {
@@ -164,6 +169,10 @@ func (e *Engine) SetConfig(c Config) error {
 	e.mu.Lock()
 	c.Port = e.cfg.Port // port changes need a restart; keep the live one until then
 	old := e.cfg
+	if err := c.save(); err != nil {
+		e.mu.Unlock()
+		return err
+	}
 	e.cfg = c
 	e.mu.Unlock()
 	if old.Mode != c.Mode {
@@ -171,7 +180,7 @@ func (e *Engine) SetConfig(c Config) error {
 	}
 	e.log("info", "Settings saved.")
 	e.kickNow()
-	return c.save()
+	return nil
 }
 
 // ---- main loop ----
@@ -221,16 +230,20 @@ func (e *Engine) tick() {
 	active := cfg.Mode == "on" || (cfg.Mode == "auto" && len(agents) > 0)
 
 	// safety nets: only matter when we are the reason the laptop is awake
-	if e.cooling && temp <= cfg.ResumeTemp {
+	if e.cooling && temp > 0 && temp <= cfg.ResumeTemp {
 		e.cooling = false
 		e.log("info", fmt.Sprintf("Cooled down to %d°C. Back to normal.", temp))
 	}
 	if e.lowBat && (!onBatt || batt > cfg.MinBattery+5) {
 		e.lowBat = false
 	}
-	if active && lid && !e.cooling && temp >= cfg.MaxTemp {
+	if active && lid && !e.cooling && (temp <= 0 || temp >= cfg.MaxTemp) {
 		e.cooling = true
-		e.log("warn", fmt.Sprintf("Laptop is at %d°C with the lid closed. Going to sleep to cool down.", temp))
+		if temp <= 0 {
+			e.log("warn", "Temperature unavailable with lid closed. Releasing sleep inhibition for safety.")
+		} else {
+			e.log("warn", fmt.Sprintf("Laptop is at %d°C with the lid closed. Requesting suspend.", temp))
+		}
 		e.sleepNow(cfg)
 	}
 	if active && lid && !e.lowBat && hasBatt && onBatt && batt <= cfg.MinBattery {
@@ -245,6 +258,7 @@ func (e *Engine) tick() {
 	} else {
 		e.releaseInhibit()
 	}
+	hold = hold && e.inh != nil && !e.inh.dead.Load()
 	if hold && lid {
 		e.pauseApps(cfg, procs)
 	} else {
@@ -330,10 +344,10 @@ func describe(cfg Config, hold, lid, cooling, lowBat bool, agents []string, temp
 	case cfg.Mode == "off":
 		return "off", "Sahran is off.", "Your laptop sleeps normally when you close the lid."
 	case cooling:
-		return "cooling", "Too hot, so the laptop is sleeping.",
+		return "cooling", "Thermal safeguard: sleep is allowed.",
 			fmt.Sprintf("The CPU reached %d°C. Sahran steps back in once it drops below %d°C.", temp, cfg.ResumeTemp)
 	case lowBat:
-		return "cooling", "Battery is low, so the laptop is sleeping.", "Plug in and sahran picks up where it left off."
+		return "cooling", "Battery is low; sleep is allowed.", "Plug in and sahran picks up where it left off."
 	case hold && lid && len(agents) > 0:
 		return "awake", "Lid closed. Your agents are still working.", "Running: " + strings.Join(agents, ", ") + "."
 	case hold && lid:
@@ -350,7 +364,13 @@ func describe(cfg Config, hold, lid, cooling, lowBat bool, agents []string, temp
 func (e *Engine) sleepNow(cfg Config) {
 	e.releaseInhibit()
 	e.resumeApps(cfg, true)
-	go func() { _ = exec.Command("systemctl", "suspend").Run() }()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(ctx, "systemctl", "suspend").Run(); err != nil {
+			e.log("warn", "Suspend request failed: "+err.Error())
+		}
+	}()
 }
 
 // ---- inhibitor ----
@@ -426,10 +446,14 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 	me := os.Getpid()
 	before := len(e.paused)
 	for _, p := range procs {
-		if want[p.comm] && p.pid != me && !e.paused[p.pid] {
-			if syscall.Kill(p.pid, syscall.SIGSTOP) == nil {
-				e.paused[p.pid] = true
-			}
+		if !want[p.comm] || p.pid == me || p.state == 'T' || p.state == 't' || p.state == 'Z' || p.start == 0 {
+			continue
+		}
+		if start, ok := e.paused[p.pid]; ok && start == p.start {
+			continue
+		}
+		if sameProcess(p.pid, p.start) && syscall.Kill(p.pid, syscall.SIGSTOP) == nil {
+			e.paused[p.pid] = p.start
 		}
 	}
 	if before == 0 && len(e.paused) > 0 {
@@ -449,10 +473,12 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 
 func (e *Engine) resumeApps(cfg Config, announce bool) {
 	n := len(e.paused)
-	for pid := range e.paused {
-		_ = syscall.Kill(pid, syscall.SIGCONT)
+	for pid, start := range e.paused {
+		if sameProcess(pid, start) {
+			_ = syscall.Kill(pid, syscall.SIGCONT)
+		}
 	}
-	e.paused = map[int]bool{}
+	e.paused = map[int]uint64{}
 	if e.saverOn {
 		if p, err := exec.LookPath("powerprofilesctl"); err == nil && e.prevProfile != "" {
 			_ = exec.Command(p, "set", e.prevProfile).Run()

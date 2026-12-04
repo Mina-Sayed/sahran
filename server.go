@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 )
 
 //go:embed web/index.html
@@ -74,7 +75,15 @@ func (e *Engine) server(addr string) *http.Server {
 		writeJSON(w, 200, listConns())
 	})
 
-	return &http.Server{Addr: addr, Handler: guard(mux)}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           guard(mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
 }
 
 // guard blocks DNS-rebinding (Host check) and cross-site POSTs (custom header

@@ -8,7 +8,12 @@ import (
 	"time"
 )
 
-var httpc = &http.Client{Timeout: 4 * time.Second}
+var httpc = &http.Client{
+	Timeout: 4 * time.Second,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 func baseURL() string { return fmt.Sprintf("http://127.0.0.1:%d", loadConfig().Port) }
 

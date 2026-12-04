@@ -87,8 +87,20 @@ func parseStat(s string) (comm string, state byte, start uint64, ok bool) {
 	if len(f) < 20 || f[0] == "" {
 		return
 	}
-	start, _ = strconv.ParseUint(f[19], 10, 64)
+	var err error
+	start, err = strconv.ParseUint(f[19], 10, 64)
+	if err != nil || start == 0 {
+		return "", 0, 0, false
+	}
 	return s[i+1 : j], f[0][0], start, true
+}
+
+func sameProcess(pid int, start uint64) bool {
+	if pid <= 0 || start == 0 {
+		return false
+	}
+	_, _, current, ok := parseStat(readTrim(fmt.Sprintf("/proc/%d/stat", pid)))
+	return ok && current == start
 }
 
 // scanProcs lists processes owned by the current user (including zombies and stopped ones).
@@ -194,10 +206,8 @@ func findAgents(procs []proc, names, ignoreArgs []string, dismissed map[int]uint
 		if st, ok := dismissed[p.pid]; ok && st == p.start {
 			continue
 		}
-		cmd := strings.Join(args, " ")
-		if len(cmd) > 160 {
-			cmd = cmd[:160] + "..."
-		}
+		// Do not expose arguments: prompts, tokens and credentials may be present.
+		cmd := name
 		out = append(out, AgentProc{name, p.pid, string(p.state), cmd, p.start})
 	}
 	order := map[string]int{}
