@@ -448,3 +448,32 @@ func TestAPITokenPrivateAndRotated(t *testing.T) {
 		t.Fatal("accepted world-readable token")
 	}
 }
+
+func TestRecoveryRejectsStaleBoot(t *testing.T) {
+	testEngine(t)
+	if err := os.MkdirAll(filepath.Dir(journalPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath(), []byte(`{"boot_id":"stale","pids":{"1":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := recoverPaused(); err != nil || n != 0 {
+		t.Fatalf("stale journal: %d %v", n, err)
+	}
+	if _, err := os.Stat(journalPath()); !os.IsNotExist(err) {
+		t.Fatalf("stale journal remains: %v", err)
+	}
+}
+
+func TestDaemonRecoveryLock(t *testing.T) {
+	testEngine(t)
+	lock, err := lockDaemon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if other, err := lockDaemon(); err == nil {
+		_ = other.Close()
+		t.Fatal("second lock unexpectedly acquired")
+	}
+}

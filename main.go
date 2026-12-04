@@ -84,7 +84,7 @@ func main() {
 	case "waybar":
 		cmdWaybar()
 	case "resume":
-		fmt.Printf("resumed %d processes\n", resumeAll(loadConfig()))
+		fatal(runRecovery())
 	case "version", "--version", "-v":
 		fmt.Println("sahran", version)
 	default:
@@ -156,7 +156,26 @@ func cmdWaybar() {
 	_ = json.NewEncoder(os.Stdout).Encode(out)
 }
 
+func runRecovery() error {
+	lock, err := lockDaemon()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	n, err := recoverPaused()
+	fmt.Printf("resumed %d processes\n", n)
+	return err
+}
+
 func runDaemon() error {
+	lock, err := lockDaemon()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err := recoverPaused(); err != nil {
+		return fmt.Errorf("recover paused processes: %w", err)
+	}
 	cfg := loadConfig()
 	e := newEngine(cfg)
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)

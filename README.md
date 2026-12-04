@@ -122,3 +122,5 @@ Display, Amiri and Lato (SIL Open Font License). See [docs/logo](docs/logo).
 ### Dashboard authentication
 
 On first launch, run `sahran token` in your terminal and paste the token into the dashboard prompt. Press Alt+A to authenticate again after restarting the service. Never share this token.
+
+Process recovery uses a private journal on supported Linux kernels (pidfd support required). If recovery is needed, stop the user service first, then run `sahran resume`. It restores only journaled processes, not every matching application.

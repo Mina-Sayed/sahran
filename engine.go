@@ -458,8 +458,17 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 		if start, ok := e.paused[p.pid]; ok && start == p.start {
 			continue
 		}
-		if sameProcess(p.pid, p.start) && syscall.Kill(p.pid, syscall.SIGSTOP) == nil {
-			e.paused[p.pid] = p.start
+		e.paused[p.pid] = p.start
+		if err := writePaused(e.paused); err != nil {
+			delete(e.paused, p.pid)
+			e.log("warn", "Cannot journal process pause: "+err.Error())
+			continue
+		}
+		if err := signalProcess(p.pid, p.start, syscall.SIGSTOP); err != nil {
+			delete(e.paused, p.pid)
+			if err := writePaused(e.paused); err != nil {
+				e.log("warn", "Cannot update pause journal: "+err.Error())
+			}
 		}
 	}
 	if before == 0 && len(e.paused) > 0 {
@@ -478,13 +487,10 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 }
 
 func (e *Engine) resumeApps(cfg Config, announce bool) {
-	n := len(e.paused)
-	for pid, start := range e.paused {
-		if sameProcess(pid, start) {
-			_ = syscall.Kill(pid, syscall.SIGCONT)
-		}
+	n, err := restorePaused(e.paused)
+	if err != nil {
+		e.log("warn", "Process recovery: "+err.Error())
 	}
-	e.paused = map[int]uint64{}
 	if e.saverOn {
 		if p, err := exec.LookPath("powerprofilesctl"); err == nil && e.prevProfile != "" {
 			_ = exec.Command(p, "set", e.prevProfile).Run()
@@ -494,21 +500,6 @@ func (e *Engine) resumeApps(cfg Config, announce bool) {
 	if n > 0 && announce {
 		e.log("info", "Background processes resumed.")
 	}
-}
-
-// resumeAll is used by `sahran resume` as a safety net after a crash.
-func resumeAll(cfg Config) int {
-	want := map[string]bool{}
-	for _, a := range cfg.PauseApps {
-		want[a] = true
-	}
-	n := 0
-	for _, p := range scanProcs() {
-		if want[p.comm] && syscall.Kill(p.pid, syscall.SIGCONT) == nil {
-			n++
-		}
-	}
-	return n
 }
 
 // ---- network fallback ----
