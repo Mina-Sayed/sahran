@@ -20,4 +20,4 @@
    git push
    ```
 
-Never publish a package with SKIP source checksums. AUR is community maintained, not an official Arch repository. Native Omarchy plugins are a separate distribution path.
+Never publish a package with SKIP source checksums. AUR is community maintained, not an official Arch repository. The root manifest supports direct Omarchy git installation after runtime validation; any curated marketplace listing is a separate distribution path.

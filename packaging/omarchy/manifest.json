@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.mina-sayed.sahran",
   "name": "Sahran",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "author": "Mina Sayed",
   "license": "MIT",
   "description": "Show the Sahran agent activity and power state in the Omarchy bar.",
@@ -16,6 +16,7 @@
     "displayName": "Sahran",
     "category": "Utilities",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "description": "Monitor active agents, power and network; left click opens the dashboard, right click toggles Auto/Off."
   }
 }

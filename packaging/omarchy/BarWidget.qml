@@ -2,7 +2,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Ui
-import qs.Commons as Commons
 
 BarWidget {
     id: root
@@ -65,9 +64,11 @@ BarWidget {
         id: button
         anchors.fill: parent
         bar: root.bar
-        text: root.stateText === "awake" ? "Sahran ●" :
-              root.stateText === "cooling" ? "Sahran !" :
-              root.stateText === "offline" ? "Sahran ×" : "Sahran ○"
+        active: root.stateText === "awake" || root.stateText === "cooling"
+        dimmed: root.stateText === "offline"
+        text: (root.vertical ? "" : "Sahran ") + (root.stateText === "awake" ? "●" :
+              root.stateText === "cooling" ? "!" :
+              root.stateText === "offline" ? "×" : "○")
         tooltipText: root.statusTip
         onPressed: function(buttonCode) {
             if (buttonCode === Qt.LeftButton && !dashboard.running)

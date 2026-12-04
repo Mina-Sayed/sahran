@@ -1,8 +1,9 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, fix/security-release-readiness]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -11,7 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: stable
+          cache: false
       - run: gofmt -l . | tee /dev/stderr | (! read)
       - run: go vet ./...
       - run: go test -race ./...
@@ -20,6 +22,8 @@ jobs:
         run: shellcheck install.sh packaging/aur/prepare-aur.sh scripts/smoke-test.sh
       - name: daemon smoke test
         run: bash scripts/smoke-test.sh
+      - name: validate Omarchy manifest structure
+        run: python3 scripts/check-plugin.py
 
   arch-package:
     runs-on: ubuntu-latest
@@ -28,7 +32,7 @@ jobs:
       - name: build and inspect package in Arch container
         run: |
           docker run --rm -v "$PWD:/src:ro" archlinux:base-devel bash -ec '
-            pacman -Syu --noconfirm --needed go git namcap
+            pacman -Syu --noconfirm --needed go git namcap systemd
             useradd -m builder
             mkdir -p /tmp/package
             git -C /src -c safe.directory=/src archive --prefix=sahran-0.4.0/ HEAD | gzip > /tmp/package/sahran-0.4.0.tar.gz

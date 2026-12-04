@@ -1,26 +1,22 @@
-# Sahran for Omarchy (development prototype)
+# Sahran for Omarchy
 
-A native Omarchy 4.5+ bar widget for Sahran. It polls the installed CLI every five seconds and opens the existing dashboard on click. It uses fixed command arguments and requires no elevated privileges. This prototype has not yet been validated on Omarchy.
+Native Quattro bar-widget integration. It uses the installed CLI to show agent, thermal, battery and network status; left click opens the dashboard, right click toggles Auto/Off. The host's WidgetButton supplies theme and vertical-bar geometry.
 
-## Dependencies
+After this integration is merged and tested, install from the repository root:
 
-- Omarchy with the Quattro shell and Quickshell
-- Sahran installed and its user service running
+```sh
+omarchy plugin add https://github.com/Mina-Sayed/sahran.git --enable
+```
+
+Install and start the Sahran user service separately. This plugin does not run an install hook or request sudo.
 
 ## Local development
 
-From the Sahran repository root:
-
 ```sh
-dir="$HOME/.config/omarchy/plugins/io.github.mina-sayed.sahran"
-mkdir -p "$dir"
-cp packaging/omarchy/{manifest.json,BarWidget.qml,README.md,LICENSE} "$dir/"
-omarchy plugin validate "$dir"
-qmllint -I "$OMARCHY_PATH/shell" "$dir/BarWidget.qml"
-omarchy-shell shell rescanPlugins
-omarchy plugin list
+omarchy plugin validate .
+qmllint -I "$OMARCHY_PATH/shell" packaging/omarchy/BarWidget.qml
 ```
 
-Enable and position the widget using the Omarchy plugin and bar management tools. Verify horizontal and vertical layouts, service offline behavior, click-to-open, reload, disable and removal before publishing.
+For testing an unmerged branch, copy the manifest and QML from this directory to a new plugin directory under ~/.config/omarchy/plugins/. Validate and enable the plugin, then check the bar on actual Omarchy. Check vertical and horizontal layouts, offline state, clicks, reload and removal. Remove with `omarchy plugin remove io.github.mina-sayed.sahran`. The daemon remains independent.
 
-Remove it with `omarchy plugin remove io.github.mina-sayed.sahran`. The daemon is independent and remains installed. For marketplace submission, move this folder's files into a dedicated public repository root after runtime validation. Do not claim marketplace approval before it is granted.
+Status: experimental until verified on the actual shell.
