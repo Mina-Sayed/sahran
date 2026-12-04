@@ -21,6 +21,7 @@ Usage:
   sahran install        install and start the background service
   sahran uninstall      remove the service
   sahran ui             open the dashboard
+  sahran token          print the local dashboard access token
   sahran tui            live view in the terminal
   sahran status [-j]    show what sahran is doing
   sahran agents           list the processes counted as agents (pid, state, command)
@@ -46,6 +47,10 @@ func main() {
 		fatal(runUninstall())
 	case "ui":
 		fatal(openDashboard())
+	case "token":
+		token, err := readAPIToken()
+		fatal(err)
+		fmt.Println(token)
 	case "tui":
 		fatal(runTUI())
 	case "status":
@@ -159,6 +164,12 @@ func runDaemon() error {
 	if err != nil {
 		return fmt.Errorf("cannot listen on %s (already running?): %w", addr, err)
 	}
+	token, err := createAPIToken()
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("create API token: %w", err)
+	}
+	e.apiToken = token
 	srv := e.server(addr)
 	go func() { _ = srv.Serve(ln) }()
 

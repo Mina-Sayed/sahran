@@ -55,6 +55,8 @@ type inhibitor struct {
 // Engine owns all side effects. Only the loop goroutine touches the "loop-owned"
 // fields; everything shared with the HTTP server is behind mu.
 type Engine struct {
+	apiToken string // immutable after daemon initialization
+
 	mu      sync.Mutex
 	cfg     Config
 	st      Status

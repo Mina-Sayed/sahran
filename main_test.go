@@ -157,7 +157,9 @@ func testEngine(t *testing.T) *Engine {
 	t.Setenv("XDG_CONFIG_HOME", dir) // keep save() off the real config
 	cfg := defaultConfig()
 	cfg.Notify = false
-	return newEngine(cfg)
+	e := newEngine(cfg)
+	e.apiToken = strings.Repeat("a", 64)
+	return e
 }
 
 func doReq(e *Engine, method, target, host, body string, header bool) *httptest.ResponseRecorder {
@@ -168,6 +170,7 @@ func doReq(e *Engine, method, target, host, body string, header bool) *httptest.
 		r = httptest.NewRequest(method, target, strings.NewReader(body))
 	}
 	r.Host = host
+	r.Header.Set("X-Sahran-Token", e.apiToken)
 	if header && method == http.MethodPost {
 		r.Header.Set("X-Sahran", "1")
 	}
@@ -407,5 +410,41 @@ func TestConfigSnapshotOwnsLists(t *testing.T) {
 	c.AgentProcs[0] = "changed"
 	if e.getCfg().AgentProcs[0] == "changed" {
 		t.Fatal("snapshot shares agent list with engine")
+	}
+}
+
+func TestAPIRequiresTokenForReadsAndWrites(t *testing.T) {
+	e := testEngine(t)
+	for _, method := range []string{"GET", "POST"} {
+		r := httptest.NewRequest(method, "/api/status", nil)
+		r.Host = "localhost:7878"
+		r.Header.Set("X-Sahran", "1")
+		w := httptest.NewRecorder()
+		e.server("127.0.0.1:0").Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without token: %d", method, w.Code)
+		}
+	}
+}
+
+func TestAPITokenPrivateAndRotated(t *testing.T) {
+	testEngine(t)
+	first, err := createAPIToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAPIToken()
+	if err != nil || got != first {
+		t.Fatalf("token round trip failed: %v", err)
+	}
+	second, err := createAPIToken()
+	if err != nil || first == second {
+		t.Fatalf("token rotation failed: %v", err)
+	}
+	if err := os.Chmod(tokenPath(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAPIToken(); err == nil {
+		t.Fatal("accepted world-readable token")
 	}
 }

@@ -232,12 +232,35 @@ const HELP = {
   off: "Behaves like a normal laptop."
 };
 let cfg = null, lastMode = null;
+let token = sessionStorage.getItem("sahran-token") || "";
+let authPrompted = false;
+function authorize() {
+  const value = window.prompt("Sahran is private. Run sahran token in your terminal and paste the result here.");
+  if (value && /^[a-f0-9]{64}$/.test(value.trim())) {
+    token = value.trim();
+    sessionStorage.setItem("sahran-token", token);
+    return true;
+  }
+  return false;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && e.key.toLowerCase() === "a") {
+    authPrompted = true;
+    if (authorize()) poll();
+  }
+});
 
 async function call(path, body) {
-  const opt = body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Sahran": "1" }, body: JSON.stringify(body)
+  if (!token && !authPrompted) { authPrompted = true; authorize(); }
+  const headers = { "X-Sahran-Token": token, "X-Sahran": "1" };
+  const opt = body === undefined ? { headers } : {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body)
   };
   const r = await fetch(path, opt);
+  if (r.status === 401) {
+    token = ""; sessionStorage.removeItem("sahran-token");
+    throw new Error("Run sahran token, then press Alt+A to authenticate.");
+  }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }

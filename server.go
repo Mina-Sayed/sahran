@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"net"
@@ -83,7 +84,7 @@ func (e *Engine) server(addr string) *http.Server {
 
 	return &http.Server{
 		Addr:              addr,
-		Handler:           guard(mux),
+		Handler:           guard(mux, e.apiToken),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -95,7 +96,7 @@ func (e *Engine) server(addr string) *http.Server {
 // guard blocks DNS-rebinding (Host check) and cross-site POSTs (custom header
 // forces a CORS preflight, which we never answer).
 // Rejections are JSON so the CLI and dashboard can show the reason.
-func guard(next http.Handler) http.Handler {
+func guard(next http.Handler, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -112,6 +113,11 @@ func guard(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodPost && r.Header.Get("X-Sahran") != "1" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing X-Sahran header"})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") &&
+			(token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Sahran-Token")), []byte(token)) != 1) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 			return
 		}
 		next.ServeHTTP(w, r)

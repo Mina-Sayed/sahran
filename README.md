@@ -118,3 +118,7 @@ Issues and PRs are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Maint
 
 ## Credits
 Display, Amiri and Lato (SIL Open Font License). See [docs/logo](docs/logo).
+
+### Dashboard authentication
+
+On first launch, run `sahran token` in your terminal and paste the token into the dashboard prompt. Press Alt+A to authenticate again after restarting the service. Never share this token.

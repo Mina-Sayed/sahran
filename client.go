@@ -30,6 +30,11 @@ func api(method, path string, body, out any) error {
 	if err != nil {
 		return err
 	}
+	token, err := readAPIToken()
+	if err != nil {
+		return fmt.Errorf("cannot read daemon token: %w", err)
+	}
+	req.Header.Set("X-Sahran-Token", token)
 	req.Header.Set("X-Sahran", "1")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpc.Do(req)
