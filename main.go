@@ -168,6 +168,9 @@ func runRecovery() error {
 }
 
 func runDaemon() error {
+	if os.Geteuid() == 0 {
+		return fmt.Errorf("run sahran as your normal user, not root")
+	}
 	lock, err := lockDaemon()
 	if err != nil {
 		return err

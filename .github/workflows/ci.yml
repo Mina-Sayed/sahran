@@ -17,4 +17,6 @@ jobs:
       - run: go test -race ./...
       - run: CGO_ENABLED=0 GOARCH=arm64 go build -o /dev/null .
       - name: shellcheck
-        run: shellcheck install.sh
+        run: shellcheck install.sh packaging/aur/prepare-aur.sh scripts/smoke-test.sh
+      - name: daemon smoke test
+        run: bash scripts/smoke-test.sh

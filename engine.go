@@ -82,12 +82,18 @@ type Engine struct {
 	inhStarts   []time.Time
 	inhBackoff  time.Time
 	net         NetInfo
+	netCtx      context.Context
+	netCancel   context.CancelFunc
+	netWG       sync.WaitGroup
 	netBusy     atomic.Bool  // a hotspot/home switch is running in the background
 	netBackoff  atomic.Int64 // unix time before which a return home is not retried
 }
 
 func newEngine(cfg Config) *Engine {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Engine{
+		netCtx:     ctx,
+		netCancel:  cancel,
 		cfg:        cfg,
 		started:    time.Now(),
 		kick:       make(chan struct{}, 1),
@@ -118,7 +124,11 @@ func (e *Engine) log(level, text string) {
 	fmt.Printf("%s [%s] %s\n", time.Now().Format("15:04:05"), level, text)
 	if notify {
 		if p, err := exec.LookPath("notify-send"); err == nil {
-			_ = exec.Command(p, "-a", "sahran", "-i", "weather-clear-night", "sahran", text).Start()
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(ctx, p, "-a", "sahran", "-i", "weather-clear-night", "sahran", text).Run()
+			}()
 		}
 	}
 }
@@ -208,6 +218,8 @@ func (e *Engine) loop(ctx context.Context) {
 }
 
 func (e *Engine) shutdown() {
+	e.netCancel()
+	e.netWG.Wait()
 	e.releaseInhibit()
 	e.resumeApps(e.getCfg(), false)
 }
@@ -476,9 +488,11 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 	}
 	if cfg.PowerSaver && !e.saverOn {
 		if p, err := exec.LookPath("powerprofilesctl"); err == nil {
-			if out, err := exec.Command(p, "get").Output(); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if out, err := exec.CommandContext(ctx, p, "get").Output(); err == nil {
 				e.prevProfile = strings.TrimSpace(string(out))
-				if exec.Command(p, "set", "power-saver").Run() == nil {
+				if exec.CommandContext(ctx, p, "set", "power-saver").Run() == nil {
 					e.saverOn = true
 				}
 			}
@@ -493,7 +507,11 @@ func (e *Engine) resumeApps(cfg Config, announce bool) {
 	}
 	if e.saverOn {
 		if p, err := exec.LookPath("powerprofilesctl"); err == nil && e.prevProfile != "" {
-			_ = exec.Command(p, "set", e.prevProfile).Run()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if out, err := exec.CommandContext(ctx, p, "get").Output(); err == nil && strings.TrimSpace(string(out)) == "power-saver" {
+				_ = exec.CommandContext(ctx, p, "set", e.prevProfile).Run()
+			}
 		}
 		e.saverOn = false
 	}
@@ -505,11 +523,15 @@ func (e *Engine) resumeApps(cfg Config, announce bool) {
 // ---- network fallback ----
 
 func nmcli(timeout time.Duration, args ...string) (string, error) {
+	return nmcliContext(context.Background(), timeout, args...)
+}
+
+func nmcliContext(parent context.Context, timeout time.Duration, args ...string) (string, error) {
 	p, err := exec.LookPath("nmcli")
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, p, args...).Output()
 	if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
@@ -624,10 +646,15 @@ func (e *Engine) tryHotspot(cfg Config) {
 	if !e.netBusy.CompareAndSwap(false, true) {
 		return
 	}
+	e.netWG.Add(1)
 	go func() {
+		defer e.netWG.Done()
 		defer e.netBusy.Store(false)
+		if e.netCtx.Err() != nil || e.getCfg().Mode == "off" {
+			return
+		}
 		e.log("warn", "Internet is down. Switching to your hotspot, "+cfg.HotspotConn+".")
-		if _, err := nmcli(30*time.Second, "connection", "up", cfg.HotspotConn); err != nil {
+		if _, err := nmcliContext(e.netCtx, 30*time.Second, "connection", "up", "id", cfg.HotspotConn); err != nil {
 			e.log("warn", "Could not reach the hotspot. Turn it on from your phone.")
 		} else {
 			e.log("info", "Connected to "+cfg.HotspotConn+".")
@@ -639,17 +666,22 @@ func (e *Engine) tryReturnHome(cfg Config) {
 	if !e.netBusy.CompareAndSwap(false, true) {
 		return
 	}
+	e.netWG.Add(1)
 	go func() {
+		defer e.netWG.Done()
 		defer e.netBusy.Store(false)
-		ssid, _ := nmcli(4*time.Second, "-g", "802-11-wireless.ssid", "connection", "show", cfg.PreferredConn)
+		if e.netCtx.Err() != nil || e.getCfg().Mode == "off" {
+			return
+		}
+		ssid, _ := nmcliContext(e.netCtx, 4*time.Second, "-g", "802-11-wireless.ssid", "connection", "show", "id", cfg.PreferredConn)
 		if ssid == "" {
 			return
 		}
-		list, _ := nmcli(15*time.Second, "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes")
+		list, _ := nmcliContext(e.netCtx, 15*time.Second, "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes")
 		for _, l := range strings.Split(list, "\n") {
 			if unescapeNM(l) == ssid {
 				e.log("info", "Home Wi-Fi is back. Switching to "+cfg.PreferredConn+".")
-				if _, err := nmcli(30*time.Second, "connection", "up", cfg.PreferredConn); err != nil {
+				if _, err := nmcliContext(e.netCtx, 30*time.Second, "connection", "up", "id", cfg.PreferredConn); err != nil {
 					e.log("warn", "Could not switch to "+cfg.PreferredConn+": "+err.Error()+". Trying again in 15 minutes.")
 					e.netBackoff.Store(time.Now().Add(15 * time.Minute).Unix())
 				}

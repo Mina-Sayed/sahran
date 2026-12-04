@@ -2,13 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -475,5 +478,37 @@ func TestDaemonRecoveryLock(t *testing.T) {
 	if other, err := lockDaemon(); err == nil {
 		_ = other.Close()
 		t.Fatal("second lock unexpectedly acquired")
+	}
+}
+
+func TestPIDFDRecoveryOfOwnChild(t *testing.T) {
+	testEngine(t)
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	pid := cmd.Process.Pid
+	_, _, start, ok := parseStat(readTrim(filepath.Join("/proc", fmt.Sprint(pid), "stat")))
+	if !ok {
+		t.Fatal("cannot read test process identity")
+	}
+	if err := signalProcess(pid, start, syscall.Signal(0)); err != nil {
+		t.Skipf("pidfd not available: %v", err)
+	}
+	if err := signalProcess(pid, start+1, syscall.SIGSTOP); err == nil {
+		t.Fatal("signalled a mismatched process")
+	}
+	if err := writePaused(map[int]uint64{pid: start}); err != nil {
+		t.Fatal(err)
+	}
+	if err := signalProcess(pid, start, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := recoverPaused(); err != nil || n != 1 {
+		t.Fatalf("recovery = %d, %v", n, err)
 	}
 }
