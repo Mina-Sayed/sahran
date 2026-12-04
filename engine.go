@@ -99,9 +99,9 @@ func (e *Engine) getCfg() Config {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.cfg
-	c.AgentProcs = append([]string(nil), c.AgentProcs...)
-	c.IgnoreArgs = append([]string(nil), c.IgnoreArgs...)
-	c.PauseApps = append([]string(nil), c.PauseApps...)
+	c.AgentProcs = append([]string{}, c.AgentProcs...)
+	c.IgnoreArgs = append([]string{}, c.IgnoreArgs...)
+	c.PauseApps = append([]string{}, c.PauseApps...)
 	return c
 }
 

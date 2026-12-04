@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.mina-sayed.sahran",
+  "name": "Sahran",
+  "version": "0.1.0",
+  "author": "Mina Sayed",
+  "license": "MIT",
+  "description": "Show the Sahran agent activity and power state in the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Sahran",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
