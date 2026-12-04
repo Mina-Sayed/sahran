@@ -400,3 +400,12 @@ func TestServerTimeouts(t *testing.T) {
 		t.Fatal("server timeout missing")
 	}
 }
+
+func TestConfigSnapshotOwnsLists(t *testing.T) {
+	e := testEngine(t)
+	c := e.getCfg()
+	c.AgentProcs[0] = "changed"
+	if e.getCfg().AgentProcs[0] == "changed" {
+		t.Fatal("snapshot shares agent list with engine")
+	}
+}

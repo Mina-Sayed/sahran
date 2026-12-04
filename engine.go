@@ -98,7 +98,11 @@ func newEngine(cfg Config) *Engine {
 func (e *Engine) getCfg() Config {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.cfg
+	c := e.cfg
+	c.AgentProcs = append([]string(nil), c.AgentProcs...)
+	c.IgnoreArgs = append([]string(nil), c.IgnoreArgs...)
+	c.PauseApps = append([]string(nil), c.PauseApps...)
+	return c
 }
 
 func (e *Engine) log(level, text string) {

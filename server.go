@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,6 +16,7 @@ var webFS embed.FS
 func (e *Engine) server(addr string) *http.Server {
 	index, _ := webFS.ReadFile("web/index.html")
 	mux := http.NewServeMux()
+	var writes sync.Mutex
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -24,6 +26,8 @@ func (e *Engine) server(addr string) *http.Server {
 		writeJSON(w, 200, e.Snapshot())
 	})
 	mux.HandleFunc("POST /api/mode", func(w http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		defer writes.Unlock()
 		var body struct {
 			Mode string `json:"mode"`
 		}
@@ -56,6 +60,8 @@ func (e *Engine) server(addr string) *http.Server {
 		writeJSON(w, 200, e.getCfg())
 	})
 	mux.HandleFunc("POST /api/config", func(w http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		defer writes.Unlock()
 		c := e.getCfg() // start from current so missing fields keep their values
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&c); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid JSON"})
