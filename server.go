@@ -1,11 +1,14 @@
 package main
 
 import (
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 //go:embed web/index.html
@@ -14,6 +17,7 @@ var webFS embed.FS
 func (e *Engine) server(addr string) *http.Server {
 	index, _ := webFS.ReadFile("web/index.html")
 	mux := http.NewServeMux()
+	var writes sync.Mutex
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -23,6 +27,8 @@ func (e *Engine) server(addr string) *http.Server {
 		writeJSON(w, 200, e.Snapshot())
 	})
 	mux.HandleFunc("POST /api/mode", func(w http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		defer writes.Unlock()
 		var body struct {
 			Mode string `json:"mode"`
 		}
@@ -55,6 +61,8 @@ func (e *Engine) server(addr string) *http.Server {
 		writeJSON(w, 200, e.getCfg())
 	})
 	mux.HandleFunc("POST /api/config", func(w http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		defer writes.Unlock()
 		c := e.getCfg() // start from current so missing fields keep their values
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&c); err != nil {
 			writeJSON(w, 400, map[string]string{"error": "invalid JSON"})
@@ -74,13 +82,21 @@ func (e *Engine) server(addr string) *http.Server {
 		writeJSON(w, 200, listConns())
 	})
 
-	return &http.Server{Addr: addr, Handler: guard(mux)}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           guard(mux, e.apiToken),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
 }
 
 // guard blocks DNS-rebinding (Host check) and cross-site POSTs (custom header
 // forces a CORS preflight, which we never answer).
 // Rejections are JSON so the CLI and dashboard can show the reason.
-func guard(next http.Handler) http.Handler {
+func guard(next http.Handler, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -97,6 +113,11 @@ func guard(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodPost && r.Header.Get("X-Sahran") != "1" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing X-Sahran header"})
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") &&
+			(token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Sahran-Token")), []byte(token)) != 1) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 			return
 		}
 		next.ServeHTTP(w, r)

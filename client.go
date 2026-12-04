@@ -8,7 +8,12 @@ import (
 	"time"
 )
 
-var httpc = &http.Client{Timeout: 4 * time.Second}
+var httpc = &http.Client{
+	Timeout: 4 * time.Second,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 func baseURL() string { return fmt.Sprintf("http://127.0.0.1:%d", loadConfig().Port) }
 
@@ -25,6 +30,11 @@ func api(method, path string, body, out any) error {
 	if err != nil {
 		return err
 	}
+	token, err := readAPIToken()
+	if err != nil {
+		return fmt.Errorf("cannot read daemon token: %w", err)
+	}
+	req.Header.Set("X-Sahran-Token", token)
 	req.Header.Set("X-Sahran", "1")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpc.Do(req)

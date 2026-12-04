@@ -118,3 +118,19 @@ Issues and PRs are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Maint
 
 ## Credits
 Display, Amiri and Lato (SIL Open Font License). See [docs/logo](docs/logo).
+
+### Dashboard authentication
+
+On first launch, run `sahran token` in your terminal and paste the token into the dashboard prompt. Press Alt+A to authenticate again after restarting the service. Never share this token.
+
+Process recovery uses a private journal on supported Linux kernels (pidfd support required). If recovery is needed, stop the user service first, then run `sahran resume`. It restores only journaled processes, not every matching application.
+
+### Native Omarchy plugin (experimental)
+
+After merging and validating the integration, users of the Quattro shell can add Sahran directly from this repository:
+
+```sh
+omarchy plugin add https://github.com/Mina-Sayed/sahran.git --enable
+```
+
+Install the Sahran daemon separately. Left click opens the dashboard; right click toggles Auto/Off. See [integration notes](packaging/omarchy/README.md). This is not a claim of marketplace acceptance.

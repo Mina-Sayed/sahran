@@ -2,10 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -154,7 +160,9 @@ func testEngine(t *testing.T) *Engine {
 	t.Setenv("XDG_CONFIG_HOME", dir) // keep save() off the real config
 	cfg := defaultConfig()
 	cfg.Notify = false
-	return newEngine(cfg)
+	e := newEngine(cfg)
+	e.apiToken = strings.Repeat("a", 64)
+	return e
 }
 
 func doReq(e *Engine, method, target, host, body string, header bool) *httptest.ResponseRecorder {
@@ -165,6 +173,7 @@ func doReq(e *Engine, method, target, host, body string, header bool) *httptest.
 		r = httptest.NewRequest(method, target, strings.NewReader(body))
 	}
 	r.Host = host
+	r.Header.Set("X-Sahran-Token", e.apiToken)
 	if header && method == http.MethodPost {
 		r.Header.Set("X-Sahran", "1")
 	}
@@ -348,5 +357,158 @@ func TestFindAgentsSkipsHelpers(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Fatalf("helpers must not count, got %+v", got)
+	}
+}
+
+func TestConcurrentModePersistence(t *testing.T) {
+	e := testEngine(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := e.SetMode([]string{"auto", "off", "on"}[i%3]); err != nil {
+				t.Errorf("SetMode: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got, want := loadConfig().Mode, e.getCfg().Mode; got != want {
+		t.Fatalf("disk mode %q != memory mode %q", got, want)
+	}
+}
+
+func TestCorruptConfigUsesDefaults(t *testing.T) {
+	testEngine(t)
+	if err := os.MkdirAll(filepath.Dir(configPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath(), []byte(`{"mode":"on","port":"bad"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadConfig(); got.Mode != "auto" || got.Port != 7878 {
+		t.Fatalf("partially applied invalid config: %+v", got)
+	}
+}
+
+func TestAgentCommandDoesNotExposeArguments(t *testing.T) {
+	readArgs = func(int) []string { return []string{"claude", "--token=private-value"} }
+	defer func() { readArgs = cmdArgs }()
+	got := findAgents([]proc{{123, "claude", 'S', 42}}, []string{"claude"}, nil, nil)
+	if len(got) != 1 || got[0].Cmd != "claude" {
+		t.Fatalf("unexpected command display: %+v", got)
+	}
+}
+
+func TestServerTimeouts(t *testing.T) {
+	s := testEngine(t).server("127.0.0.1:0")
+	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.WriteTimeout <= 0 || s.IdleTimeout <= 0 {
+		t.Fatal("server timeout missing")
+	}
+}
+
+func TestConfigSnapshotOwnsLists(t *testing.T) {
+	e := testEngine(t)
+	c := e.getCfg()
+	c.AgentProcs[0] = "changed"
+	if e.getCfg().AgentProcs[0] == "changed" {
+		t.Fatal("snapshot shares agent list with engine")
+	}
+}
+
+func TestAPIRequiresTokenForReadsAndWrites(t *testing.T) {
+	e := testEngine(t)
+	for _, method := range []string{"GET", "POST"} {
+		r := httptest.NewRequest(method, "/api/status", nil)
+		r.Host = "localhost:7878"
+		r.Header.Set("X-Sahran", "1")
+		w := httptest.NewRecorder()
+		e.server("127.0.0.1:0").Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without token: %d", method, w.Code)
+		}
+	}
+}
+
+func TestAPITokenPrivateAndRotated(t *testing.T) {
+	testEngine(t)
+	first, err := createAPIToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAPIToken()
+	if err != nil || got != first {
+		t.Fatalf("token round trip failed: %v", err)
+	}
+	second, err := createAPIToken()
+	if err != nil || first == second {
+		t.Fatalf("token rotation failed: %v", err)
+	}
+	if err := os.Chmod(tokenPath(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAPIToken(); err == nil {
+		t.Fatal("accepted world-readable token")
+	}
+}
+
+func TestRecoveryRejectsStaleBoot(t *testing.T) {
+	testEngine(t)
+	if err := os.MkdirAll(filepath.Dir(journalPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath(), []byte(`{"boot_id":"stale","pids":{"1":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := recoverPaused(); err != nil || n != 0 {
+		t.Fatalf("stale journal: %d %v", n, err)
+	}
+	if _, err := os.Stat(journalPath()); !os.IsNotExist(err) {
+		t.Fatalf("stale journal remains: %v", err)
+	}
+}
+
+func TestDaemonRecoveryLock(t *testing.T) {
+	testEngine(t)
+	lock, err := lockDaemon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if other, err := lockDaemon(); err == nil {
+		_ = other.Close()
+		t.Fatal("second lock unexpectedly acquired")
+	}
+}
+
+func TestPIDFDRecoveryOfOwnChild(t *testing.T) {
+	testEngine(t)
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	pid := cmd.Process.Pid
+	_, _, start, ok := parseStat(readTrim(filepath.Join("/proc", fmt.Sprint(pid), "stat")))
+	if !ok {
+		t.Fatal("cannot read test process identity")
+	}
+	if err := signalProcess(pid, start, syscall.Signal(0)); err != nil {
+		t.Skipf("pidfd not available: %v", err)
+	}
+	if err := signalProcess(pid, start+1, syscall.SIGSTOP); err == nil {
+		t.Fatal("signalled a mismatched process")
+	}
+	if err := writePaused(map[int]uint64{pid: start}); err != nil {
+		t.Fatal(err)
+	}
+	if err := signalProcess(pid, start, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := recoverPaused(); err != nil || n != 1 {
+		t.Fatalf("recovery = %d, %v", n, err)
 	}
 }

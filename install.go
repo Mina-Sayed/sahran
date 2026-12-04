@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 func homeDir() string { h, _ := os.UserHomeDir(); return h }
@@ -16,13 +17,14 @@ func unitPath() string {
 }
 
 func unitText(bin string) string {
+	bin = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$").Replace(bin)
 	return fmt.Sprintf(`[Unit]
 Description=sahran - keep AI agents running with the lid closed
 
 [Service]
 Type=simple
-ExecStart=%[1]s daemon
-ExecStopPost=%[1]s resume
+ExecStart="%[1]s" daemon
+ExecStopPost="%[1]s" resume
 Restart=on-failure
 RestartSec=3
 
@@ -46,11 +48,23 @@ func copySelf(dest string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
-	tmp := dest + ".new"
-	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".sahran-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, dest) // rename works even if the old binary is running
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dest) // rename works even if the old binary is running
 }
 
 func sysctl(args ...string) error {
@@ -60,6 +74,9 @@ func sysctl(args ...string) error {
 }
 
 func runInstall() error {
+	if os.Geteuid() == 0 {
+		return fmt.Errorf("install sahran as your normal user, not root")
+	}
 	bin := installBinPath()
 	if err := copySelf(bin); err != nil {
 		return fmt.Errorf("copying binary: %w", err)
@@ -112,7 +129,9 @@ Add it to Waybar (~/.config/waybar/config.jsonc):
 }
 
 func runUninstall() error {
-	_ = sysctl("disable", "--now", "sahran.service")
+	if err := sysctl("disable", "--now", "sahran.service"); err != nil {
+		return fmt.Errorf("service could not be stopped: %w", err)
+	}
 	_ = os.Remove(unitPath())
 	_ = os.Remove(installBinPath())
 	_ = sysctl("daemon-reload")

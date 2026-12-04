@@ -1,6 +1,6 @@
 # Maintainer: Mina-Sayed <https://github.com/Mina-Sayed>
 pkgname=sahran
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Keep your AI agents running with the laptop lid closed"
 arch=('x86_64' 'aarch64')
@@ -12,7 +12,7 @@ optdepends=('networkmanager: hotspot fallback'
             'libnotify: desktop notifications')
 makedepends=('go')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP') # run `updpkgsums` after tagging
+sha256sums=('SKIP') # Development template only: run prepare-aur.sh before publishing
 
 build() {
   cd "$pkgname-$pkgver"
