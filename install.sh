@@ -35,7 +35,8 @@ if [ "$VERSION" = "latest" ]; then
     sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
   [ -n "$VERSION" ] || die "could not find the latest release of $REPO"
 fi
-printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+
+printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "invalid release tag"
+NUM="${VERSION#v}"
 FILE="sahran_${NUM}_linux_${ARCH}.tar.gz"
 BASE="${SAHRAN_BASE_URL:-https://github.com/$REPO/releases/download/$VERSION}"
 
@@ -54,31 +55,10 @@ tar -xzf "$TMP/$FILE" -C "$TMP" sahran
 
 if [ "${SAHRAN_NO_SERVICE:-0}" = "1" ]; then
   mkdir -p "$HOME/.local/bin"
-  install -m 755 "$TMP/sahran" "$HOME/.local/bin/sahran"
-  echo "Installed to ~/.local/bin/sahran (service not started)."
-else
-  "$TMP/sahran" install
-fi
- || die "invalid release tag"
-NUM="${VERSION#v}"
-FILE="sahran_${NUM}_linux_${ARCH}.tar.gz"
-BASE="${SAHRAN_BASE_URL:-https://github.com/$REPO/releases/download/$VERSION}"
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-
-echo "Downloading sahran $VERSION ($ARCH)..."
-fetch "$BASE/$FILE" "$TMP/$FILE"
-fetch "$BASE/checksums.txt" "$TMP/checksums.txt"
-
-echo "Verifying checksum..."
-(cd "$TMP" && grep " $FILE\$" checksums.txt | sha256sum -c -) || die "checksum mismatch, aborting."
-
-tar -xzf "$TMP/$FILE" -C "$TMP" sahran
-
-if [ "${SAHRAN_NO_SERVICE:-0}" = "1" ]; then
-  mkdir -p "$HOME/.local/bin"
-  install -m 755 "$TMP/sahran" "$HOME/.local/bin/sahran"
+  target=$(mktemp "$HOME/.local/bin/.sahran-XXXXXX")
+  trap 'rm -rf "$TMP"; rm -f "$target"' EXIT
+  install -m 755 "$TMP/sahran" "$target"
+  mv -f "$target" "$HOME/.local/bin/sahran"
   echo "Installed to ~/.local/bin/sahran (service not started)."
 else
   "$TMP/sahran" install

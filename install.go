@@ -17,7 +17,7 @@ func unitPath() string {
 }
 
 func unitText(bin string) string {
-	bin = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$").Replace(bin)
+	bin = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$").Replace(bin)
 	return fmt.Sprintf(`[Unit]
 Description=sahran - keep AI agents running with the lid closed
 

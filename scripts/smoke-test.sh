@@ -17,7 +17,7 @@ printf '{"mode":"off","check_addr":"127.0.0.1:9","port":17878,"notify":false}\n'
 go build -o "$tmp/sahran" .
 "$tmp/sahran" daemon > "$tmp/daemon.log" 2>&1 &
 pid=$!
-for attempt in {1..30}; do
+for _ in {1..30}; do
   if "$tmp/sahran" status -j > "$tmp/status.json" 2>/dev/null; then break; fi
   sleep 0.2
 done

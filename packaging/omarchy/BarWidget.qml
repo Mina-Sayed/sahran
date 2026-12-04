@@ -32,7 +32,13 @@ BarWidget {
                 try {
                     const data = JSON.parse(text);
                     root.stateText = data.state === "awake" && !data.inhibiting ? "watching" : data.state;
-                    root.statusTip = "Sahran: " + root.stateText + "\n" + (data.headline || "");
+                    const agents = (data.agents || []).join(", ") || "none";
+                    const battery = data.has_battery ? data.battery + "%" : "n/a";
+                    const temperature = data.temp_c > 0 ? data.temp_c + "°C" : "unknown";
+                    root.statusTip = "Sahran: " + root.stateText + "\n" + (data.headline || "") +
+                        "\nMode: " + (data.mode || "unknown") + "\nAgents: " + agents +
+                        "\nCPU: " + temperature + " | Battery: " + battery +
+                        "\nNetwork: " + (data.net && data.net.online ? "online" : "offline");
                 } catch (_) {
                     root.stateText = "offline";
                     root.statusTip = "Sahran service unavailable";
@@ -50,6 +56,11 @@ BarWidget {
         id: dashboard
         command: ["sahran", "ui"]
     }
+    Process {
+        id: toggle
+        command: ["sahran", "toggle"]
+        onExited: root.refresh()
+    }
     WidgetButton {
         id: button
         anchors.fill: parent
@@ -61,6 +72,8 @@ BarWidget {
         onPressed: function(buttonCode) {
             if (buttonCode === Qt.LeftButton && !dashboard.running)
                 dashboard.running = true;
+            else if (buttonCode === Qt.RightButton && !toggle.running)
+                toggle.running = true;
         }
     }
 }

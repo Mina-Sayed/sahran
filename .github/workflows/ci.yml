@@ -20,3 +20,27 @@ jobs:
         run: shellcheck install.sh packaging/aur/prepare-aur.sh scripts/smoke-test.sh
       - name: daemon smoke test
         run: bash scripts/smoke-test.sh
+
+  arch-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and inspect package in Arch container
+        run: |
+          docker run --rm -v "$PWD:/src:ro" archlinux:base-devel bash -ec '
+            pacman -Syu --noconfirm --needed go git namcap
+            useradd -m builder
+            mkdir -p /tmp/package
+            git -C /src -c safe.directory=/src archive --prefix=sahran-0.4.0/ HEAD | gzip > /tmp/package/sahran-0.4.0.tar.gz
+            cp /src/packaging/aur/PKGBUILD /tmp/package/
+            cd /tmp/package
+            sed -i "s/^pkgver=.*/pkgver=0.4.0/; s|^source=.*|source=(\"sahran-0.4.0.tar.gz\")|" PKGBUILD
+            sum=$(sha256sum sahran-0.4.0.tar.gz | cut -d" " -f1)
+            sed -i "s/^sha256sums=.*/sha256sums=(\"$sum\")/" PKGBUILD
+            chown -R builder:builder /tmp/package
+            runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
+            runuser -u builder -- makepkg --cleanbuild --noconfirm
+            namcap PKGBUILD
+            namcap ./*.pkg.tar.zst
+            pacman -Qlp ./*.pkg.tar.zst
+          '

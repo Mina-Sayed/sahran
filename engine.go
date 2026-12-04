@@ -621,6 +621,7 @@ func (e *Engine) netStep(cfg Config, watch bool) {
 	}
 	e.net = NetInfo{Online: online, Connection: name, OnHotspot: onHot, HotspotSet: cfg.HotspotConn != ""}
 	if cfg.HotspotConn == "" || !watch {
+		e.fails = 0
 		return
 	}
 	if online {
@@ -680,6 +681,10 @@ func (e *Engine) tryReturnHome(cfg Config) {
 		list, _ := nmcliContext(e.netCtx, 15*time.Second, "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes")
 		for _, l := range strings.Split(list, "\n") {
 			if unescapeNM(l) == ssid {
+				current := e.getCfg()
+				if current.Mode == "off" || current.PreferredConn != cfg.PreferredConn || current.HotspotConn != cfg.HotspotConn {
+					return
+				}
 				e.log("info", "Home Wi-Fi is back. Switching to "+cfg.PreferredConn+".")
 				if _, err := nmcliContext(e.netCtx, 30*time.Second, "connection", "up", "id", cfg.PreferredConn); err != nil {
 					e.log("warn", "Could not switch to "+cfg.PreferredConn+": "+err.Error()+". Trying again in 15 minutes.")
