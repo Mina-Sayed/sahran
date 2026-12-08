@@ -583,7 +583,8 @@ func (e *Engine) tryHotspot(cfg Config) {
 	go func() {
 		defer e.netWG.Done()
 		defer e.netBusy.Store(false)
-		if e.netCtx.Err() != nil || e.getCfg().Mode == "off" {
+		current := e.getCfg()
+		if e.netCtx.Err() != nil || current.Mode == "off" || current.HotspotConn != cfg.HotspotConn {
 			return
 		}
 		e.log("warn", "Internet is down. Switching to your hotspot, "+cfg.HotspotConn+".")

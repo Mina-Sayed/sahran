@@ -266,6 +266,7 @@ func TestConfigAPIRejectsSameConnection(t *testing.T) {
 }
 
 func TestNetStepOnlineStatus(t *testing.T) {
+	fakeNMCLI(t, "exit 0")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -280,13 +281,32 @@ func TestNetStepOnlineStatus(t *testing.T) {
 	}
 }
 
+func fakeNMCLI(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nmcli"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+}
+
 func TestNetStepFailoverIsBackground(t *testing.T) {
+	fakeNMCLI(t, `
+case "$*" in
+	"-t -f NAME,TYPE connection show --active") printf 'Home:802-11-wireless\n' ;;
+	"connection up id TestPhone") printf '%s' "$*" > "$SAHRAN_TEST_NMCLI_CALL" ;;
+	*) exit 1 ;;
+esac
+`)
+	calls := filepath.Join(t.TempDir(), "nmcli-calls")
+	t.Setenv("SAHRAN_TEST_NMCLI_CALL", calls)
 	e := testEngine(t)
-	cfg := defaultConfig()
-	cfg.Notify = false
+	t.Cleanup(e.shutdown)
+	cfg := e.getCfg()
 	cfg.HotspotConn = "TestPhone"
 	cfg.CheckAddr = "127.0.0.1:9" // closed: refused at once, no 2s wait
 	cfg.NetFails = 1
+	e.cfg = cfg
 	start := time.Now()
 	e.netStep(cfg, true)
 	if d := time.Since(start); d > 5*time.Second {
@@ -295,22 +315,45 @@ func TestNetStepFailoverIsBackground(t *testing.T) {
 	if e.net.Online || !e.net.HotspotSet {
 		t.Fatalf("bad net status: %+v", e.net)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		found := false
-		for _, ev := range e.Snapshot().Events {
-			if strings.Contains(ev.Text, "Switching to your hotspot") {
-				found = true
-				break
-			}
-		}
-		if found {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("background failover never logged")
-		}
-		time.Sleep(20 * time.Millisecond)
+	e.netWG.Wait()
+	data, err := os.ReadFile(calls)
+	if err != nil || string(data) != "connection up id TestPhone" {
+		t.Fatalf("expected configured hotspot activation, got %q (%v)", data, err)
+	}
+
+	// A queued operation with outdated settings must leave the adapter alone.
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.HotspotConn = "OtherPhone"
+	e.tryHotspot(cfg)
+	e.netWG.Wait()
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("attempted to activate the old hotspot after settings changed")
+	}
+}
+
+func TestReturnHomeUsesConfiguredProfile(t *testing.T) {
+	fakeNMCLI(t, `
+case "$*" in
+	"-g 802-11-wireless.ssid connection show id Home WiFi") printf 'Home SSID\n' ;;
+	"-t -f SSID device wifi list --rescan yes") printf 'Other SSID\nHome SSID\n' ;;
+	"connection up id Home WiFi")
+		[ "$#" -eq 4 ] && printf '%s' "$4" > "$SAHRAN_TEST_NMCLI_CALL" ;;
+	*) exit 1 ;;
+esac
+`)
+	calls := filepath.Join(t.TempDir(), "nmcli-calls")
+	t.Setenv("SAHRAN_TEST_NMCLI_CALL", calls)
+	e := testEngine(t)
+	t.Cleanup(e.shutdown)
+	e.cfg.HotspotConn = "TestPhone"
+	e.cfg.PreferredConn = "Home WiFi"
+	e.tryReturnHome(e.getCfg())
+	e.netWG.Wait()
+	data, err := os.ReadFile(calls)
+	if err != nil || string(data) != "Home WiFi" {
+		t.Fatalf("expected configured home profile as a single argument, got %q (%v)", data, err)
 	}
 }
 
