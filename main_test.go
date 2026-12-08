@@ -357,6 +357,32 @@ esac
 	}
 }
 
+func TestReturnHomeRetriesWhenHotspotActivationIsStillRunning(t *testing.T) {
+	fakeNMCLI(t, `
+case "$*" in
+	"-t -f NAME,TYPE connection show --active") printf 'TestPhone:802-11-wireless\n' ;;
+	*) exit 1 ;;
+esac
+`)
+	e := testEngine(t)
+	t.Cleanup(e.shutdown)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := e.getCfg()
+	cfg.HotspotConn = "TestPhone"
+	cfg.PreferredConn = "Home"
+	cfg.CheckAddr = listener.Addr().String()
+	e.cfg = cfg
+	e.netBusy.Store(true)
+	e.netStep(cfg, true)
+	if !e.lastReturn.IsZero() {
+		t.Fatal("an in-progress hotspot switch must not consume the next home scan")
+	}
+}
+
 func TestDefaultAgentKnowledge(t *testing.T) {
 	c := defaultConfig()
 	for _, n := range []string{"claude", "codex", "opencode", "t3code", "claude-desktop"} {

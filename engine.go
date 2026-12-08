@@ -559,9 +559,8 @@ func (e *Engine) netStep(cfg Config, watch bool) {
 	if online {
 		e.fails = 0
 		if onHot && cfg.PreferredConn != "" && time.Since(e.lastReturn) > 5*time.Minute &&
-			time.Now().Unix() >= e.netBackoff.Load() {
+			time.Now().Unix() >= e.netBackoff.Load() && e.tryReturnHome(cfg) {
 			e.lastReturn = time.Now()
-			e.tryReturnHome(cfg)
 		}
 		return
 	}
@@ -596,9 +595,9 @@ func (e *Engine) tryHotspot(cfg Config) {
 	}()
 }
 
-func (e *Engine) tryReturnHome(cfg Config) {
+func (e *Engine) tryReturnHome(cfg Config) bool {
 	if !e.netBusy.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	e.netWG.Add(1)
 	go func() {
@@ -622,9 +621,12 @@ func (e *Engine) tryReturnHome(cfg Config) {
 				if _, err := nmcliContext(e.netCtx, 30*time.Second, "connection", "up", "id", cfg.PreferredConn); err != nil {
 					e.log("warn", "Could not switch to "+cfg.PreferredConn+": "+err.Error()+". Trying again in 15 minutes.")
 					e.netBackoff.Store(time.Now().Add(15 * time.Minute).Unix())
+				} else {
+					e.log("info", "Connected to "+cfg.PreferredConn+".")
 				}
 				break
 			}
 		}
 	}()
+	return true
 }
