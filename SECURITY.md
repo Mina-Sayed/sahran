@@ -14,6 +14,8 @@ Please do **not** open a public issue. Use GitHub's private vulnerability report
 
 ## Local authentication
 
-The daemon rotates a random 256-bit token at startup and stores it in a mode-0600 file under the user's configuration directory. All API reads and writes require it. The CLI reads it from disk; browser users authenticate with `sahran token` and the dashboard prompt (Alt+A to reauthenticate). Never put the token into a URL, issue, screenshot or shell argument. The dashboard is not intended to be exposed on a network or reverse proxy. This is not a security boundary against malicious software already running as your own user.
+The daemon rotates a random 256-bit HTTP API token at startup and stores it in a mode-0600 file under the user's configuration directory. HTTP API reads and writes require that token or a browser session header. The API checks the loopback Host and port, rejects mismatched Origins, and requires an explicit custom header on POSTs.
 
-Process pausing now uses Linux pidfds on AMD64/ARM64 and a private boot-scoped recovery journal. It refuses unsafe PID-only signalling and skips recovery on a different boot. The daemon and recovery command are mutually exclusive. A narrow race with independently stopped processes is still possible, so do not configure critical applications as pause targets.
+The CLI uses a profile-specific Unix socket and checks peer user IDs on both ends. A dashboard launch creates a private temporary HTML file for the browser. The file hands off a single-use, 45-second ticket through a fragment that the dashboard removes immediately. The HTTP API token stays out of this flow. The dashboard uses an origin-scoped, 12-hour tab session with no cookies. Restarting the daemon revokes all tickets and sessions and rotates the HTTP API token.
+
+Keep the API token private. Run the dashboard on loopback. Software already running under your own Linux user has access to that user's local files and socket.

@@ -7,6 +7,7 @@ BarWidget {
     id: root
     moduleName: "io.github.mina-sayed.sahran"
     property string stateText: "offline"
+    property string dashboardError: ""
     property string statusTip: "Sahran service unavailable"
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
@@ -44,16 +45,27 @@ BarWidget {
                 }
             }
         }
+        stderr: StdioCollector {
+            id: pollError
+        }
         onExited: function(exitCode, exitStatus) {
             if (exitCode !== 0) {
                 root.stateText = "offline";
-                root.statusTip = "Sahran service unavailable";
+                root.statusTip = pollError.text.trim() || "Sahran service unavailable";
+            } else if (pollError.text.trim()) {
+                root.statusTip += "\n" + pollError.text.trim();
             }
         }
     }
     Process {
         id: dashboard
         command: ["sahran", "ui"]
+        stderr: StdioCollector {
+            id: launchError
+        }
+        onExited: function(exitCode, exitStatus) {
+            root.dashboardError = exitCode !== 0 ? (launchError.text.trim() || "Could not open the Sahran dashboard") : "";
+        }
     }
     Process {
         id: toggle
@@ -69,7 +81,7 @@ BarWidget {
         text: (root.vertical ? "" : "Sahran ") + (root.stateText === "awake" ? "●" :
               root.stateText === "cooling" ? "!" :
               root.stateText === "offline" ? "×" : "○")
-        tooltipText: root.statusTip
+        tooltipText: root.dashboardError || root.statusTip
         onPressed: function(buttonCode) {
             if (buttonCode === Qt.LeftButton && !dashboard.running)
                 dashboard.running = true;

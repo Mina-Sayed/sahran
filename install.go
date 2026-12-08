@@ -77,6 +77,15 @@ func runInstall() error {
 	if os.Geteuid() == 0 {
 		return fmt.Errorf("install sahran as your normal user, not root")
 	}
+	service := serviceProfile()
+	if service != "" && profileSocket(service) != profileSocket(profileDir()) {
+		return profileError(profileDir(), loadConfig().Port, service)
+	}
+	if service == "" {
+		if manager := managerProfile(); manager != "" && profileSocket(manager) != profileSocket(profileDir()) {
+			return fmt.Errorf("installer profile %q differs from the systemd user environment %q. Match XDG_CONFIG_HOME before installing", profileDir(), manager)
+		}
+	}
 	bin := installBinPath()
 	if err := copySelf(bin); err != nil {
 		return fmt.Errorf("copying binary: %w", err)
@@ -101,14 +110,35 @@ func runInstall() error {
 	if err := sysctl("restart", "sahran.service"); err != nil { // also applies upgrades
 		return err
 	}
-	fmt.Printf(`
+	fmt.Print(`
 sahran is installed and running.
 
   Open the dashboard   sahran ui
   Terminal view        sahran tui
   Logs                 journalctl --user -u sahran -f
 
-Add it to Waybar (~/.config/waybar/config.jsonc):
+` + desktopInstructions(commandAvailable("omarchy"), commandAvailable("waybar")))
+	return nil
+}
+
+func commandAvailable(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+func desktopInstructions(omarchy, waybar bool) string {
+	if omarchy {
+		return `On Omarchy, install the native bar plugin and add Sahran in the bar settings:
+
+  omarchy plugin add https://github.com/Mina-Sayed/sahran.git --enable
+
+Left click opens the dashboard. Right click toggles Auto/Off.
+`
+	}
+	if !waybar {
+		return ""
+	}
+	return `Add it to Waybar (~/.config/waybar/config.jsonc):
 
   "custom/sahran": {
     "exec": "sahran waybar",
@@ -124,8 +154,7 @@ Add it to Waybar (~/.config/waybar/config.jsonc):
   #custom-sahran.cooling  { color: #ff7b5c; }
   #custom-sahran.off,
   #custom-sahran.watching { opacity: 0.55; }
-`)
-	return nil
+`
 }
 
 func runUninstall() error {
@@ -136,26 +165,5 @@ func runUninstall() error {
 	_ = os.Remove(installBinPath())
 	_ = sysctl("daemon-reload")
 	fmt.Println("sahran removed. Your settings are still in", filepath.Dir(configPath()))
-	return nil
-}
-
-func openDashboard() error {
-	url := baseURL() + "/"
-	// Omarchy ships a helper that opens a URL as a standalone app window.
-	for _, c := range [][]string{
-		{"omarchy-launch-webapp", url},
-		{"chromium", "--app=" + url},
-		{"google-chrome-stable", "--app=" + url},
-		{"brave", "--app=" + url},
-		{"firefox", url},
-		{"xdg-open", url},
-	} {
-		if p, err := exec.LookPath(c[0]); err == nil {
-			cmd := exec.Command(p, c[1:]...)
-			cmd.Stdout, cmd.Stderr = nil, nil
-			return cmd.Start()
-		}
-	}
-	fmt.Println("Open this in your browser:", url)
 	return nil
 }

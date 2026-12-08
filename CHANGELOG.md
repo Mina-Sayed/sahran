@@ -1,7 +1,8 @@
 # Changelog
 
 ## 0.4.0 (unreleased)
-- Authenticate local API requests with a private rotating token.
+- Authenticate local API requests and unlock the browser from `sahran ui` or the Omarchy widget using one-time launches.
+- Discover the running daemon within the selected configuration profile and explain profile or port mismatches.
 - Journal process pauses and use pidfds for recovery on supported kernels.
 - Serialize config writes, hide agent command arguments and add server timeouts.
 - Add installer safeguards and a daemon smoke test.

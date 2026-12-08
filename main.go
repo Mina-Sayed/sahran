@@ -21,7 +21,7 @@ Usage:
   sahran install        install and start the background service
   sahran uninstall      remove the service
   sahran ui             open the dashboard
-  sahran token          print the local dashboard access token
+  sahran token          print the local HTTP API token
   sahran tui            live view in the terminal
   sahran status [-j]    show what sahran is doing
   sahran agents           list the processes counted as agents (pid, state, command)
@@ -48,6 +48,8 @@ func main() {
 	case "ui":
 		fatal(openDashboard())
 	case "token":
+		_, err := fetchStatus()
+		fatal(err)
 		token, err := readAPIToken()
 		fatal(err)
 		fmt.Println(token)
@@ -144,7 +146,7 @@ func cmdWaybar() {
 	out := map[string]string{}
 	s, err := fetchStatus()
 	if err != nil {
-		out = map[string]string{"text": "\uf070", "class": "offline", "tooltip": "sahran service is not running"}
+		out = map[string]string{"text": "\uf070", "class": "offline", "tooltip": err.Error()}
 	} else {
 		icon := "\uf070"
 		if s.State == "awake" {
@@ -186,14 +188,25 @@ func runDaemon() error {
 	if err != nil {
 		return fmt.Errorf("cannot listen on %s (already running?): %w", addr, err)
 	}
+	defer ln.Close()
+	socket := profileSocket(profileDir())
+	local, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("cannot listen on the local socket for %q: %w", profileDir(), err)
+	}
+	defer local.Close()
 	token, err := createAPIToken()
 	if err != nil {
-		_ = ln.Close()
 		return fmt.Errorf("create API token: %w", err)
 	}
 	e.apiToken = token
-	srv := e.server(addr)
+	browser := newBrowserAuth()
+	defer browser.close()
+	api := e.routes()
+	srv := e.webServer(addr, api, browser)
+	cli := localServer(socket, addr, api, browser)
 	go func() { _ = srv.Serve(ln) }()
+	go func() { _ = cli.Serve(userListener{local}) }()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -206,6 +219,7 @@ func runDaemon() error {
 	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
+	_ = cli.Shutdown(sctx)
 	e.shutdown()
 	return nil
 }

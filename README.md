@@ -121,7 +121,9 @@ Display, Amiri and Lato (SIL Open Font License). See [docs/logo](docs/logo).
 
 ### Dashboard authentication
 
-On first launch, run `sahran token` in your terminal and paste the token into the dashboard prompt. Press Alt+A to authenticate again after restarting the service. Never share this token.
+Open the dashboard with `sahran ui` or left-click Sahran in the Omarchy bar. The dashboard stays unlocked across refreshes in that tab. After a daemon restart or session expiry, launch it again from the CLI or bar. A direct visit to the dashboard URL shows the locked page. `sahran token` is for scripts that use the local HTTP API. Keep its output private.
+
+The CLI and daemon use the same configuration directory when they inherit the same `XDG_CONFIG_HOME` (`~/.config` when unset). If your terminal overrides it and the systemd service uses the default, run `env -u XDG_CONFIG_HOME sahran status` or `env -u XDG_CONFIG_HOME sahran ui`. For a separate test profile, set the same `XDG_CONFIG_HOME` for the foreground daemon and its CLI commands, and configure a free loopback port for that profile.
 
 Process recovery uses a private journal on supported Linux kernels (pidfd support required). If recovery is needed, stop the user service first, then run `sahran resume`. It restores only journaled processes, not every matching application.
 

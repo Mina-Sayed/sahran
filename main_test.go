@@ -165,6 +165,10 @@ func testEngine(t *testing.T) *Engine {
 	return e
 }
 
+func testServer(e *Engine) *http.Server {
+	return e.webServer("127.0.0.1:7878", e.routes(), newBrowserAuth())
+}
+
 func doReq(e *Engine, method, target, host, body string, header bool) *httptest.ResponseRecorder {
 	var r *http.Request
 	if body == "" {
@@ -178,7 +182,7 @@ func doReq(e *Engine, method, target, host, body string, header bool) *httptest.
 		r.Header.Set("X-Sahran", "1")
 	}
 	w := httptest.NewRecorder()
-	e.server("127.0.0.1:0").Handler.ServeHTTP(w, r)
+	testServer(e).Handler.ServeHTTP(w, r)
 	return w
 }
 
@@ -401,7 +405,7 @@ func TestAgentCommandDoesNotExposeArguments(t *testing.T) {
 }
 
 func TestServerTimeouts(t *testing.T) {
-	s := testEngine(t).server("127.0.0.1:0")
+	s := testServer(testEngine(t))
 	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.WriteTimeout <= 0 || s.IdleTimeout <= 0 {
 		t.Fatal("server timeout missing")
 	}
@@ -423,7 +427,7 @@ func TestAPIRequiresTokenForReadsAndWrites(t *testing.T) {
 		r.Host = "localhost:7878"
 		r.Header.Set("X-Sahran", "1")
 		w := httptest.NewRecorder()
-		e.server("127.0.0.1:0").Handler.ServeHTTP(w, r)
+		testServer(e).Handler.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("%s without token: %d", method, w.Code)
 		}
