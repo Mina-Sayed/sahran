@@ -2,6 +2,7 @@
 
 ## 0.4.0 (unreleased)
 - Authenticate local API requests and unlock the browser from `sahran ui` or the Omarchy widget using one-time launches.
+- Report sleep protection only after the system confirms the lock, and keep rapid mode changes from triggering failure backoff.
 - Discover the running daemon within the selected configuration profile and explain profile or port mismatches.
 - Journal process pauses and use pidfds for recovery on supported kernels.
 - Serialize config writes, hide agent command arguments and add server timeouts.

@@ -219,7 +219,10 @@ func TestGuardRequiresHeaderOnPost(t *testing.T) {
 }
 
 func TestModeAPI(t *testing.T) {
+	fakeInhibit(t, passThroughInhibit)
 	e := testEngine(t)
+	t.Cleanup(e.shutdown)
+	t.Setenv("SAHRAN_FAKE_LID", filepath.Join(t.TempDir(), "missing-lid"))
 	w := doReq(e, "POST", "/api/mode", "localhost:7878", `{"mode":"banana"}`, true)
 	if w.Code != 400 || errOf(t, w) == "" {
 		t.Fatalf("bad mode must fail with a reason, got %d %q", w.Code, w.Body.String())

@@ -47,11 +47,6 @@ type Status struct {
 	Events      []Event     `json:"events"`
 }
 
-type inhibitor struct {
-	cmd  *exec.Cmd
-	dead atomic.Bool
-}
-
 // Engine owns all side effects. Only the loop goroutine touches the "loop-owned"
 // fields; everything shared with the HTTP server is behind mu.
 type Engine struct {
@@ -77,9 +72,7 @@ type Engine struct {
 	prevAgents  map[string]bool
 	dismissed   map[int]uint64 // guarded by mu
 	lastAgents  []AgentProc    // guarded by mu
-	warnedInh   bool
-	inhLogged   bool
-	inhStarts   []time.Time
+	inhFailures []time.Time
 	inhBackoff  time.Time
 	net         NetInfo
 	netCtx      context.Context
@@ -276,7 +269,7 @@ func (e *Engine) tick() {
 	} else {
 		e.releaseInhibit()
 	}
-	hold = hold && e.inh != nil && !e.inh.dead.Load()
+	hold = hold && e.sleepingBlocked()
 	if hold && lid {
 		e.pauseApps(cfg, procs)
 	} else {
@@ -290,7 +283,7 @@ func (e *Engine) tick() {
 		Mode: cfg.Mode, State: state, Headline: head, Detail: detail,
 		LidClosed: lid, Agents: agents, AgentProcs: aps, TempC: temp, MaxTemp: cfg.MaxTemp, ResumeTemp: cfg.ResumeTemp,
 		HasBattery: hasBatt, Battery: batt, OnBattery: onBatt,
-		Inhibiting: e.inh != nil && !e.inh.dead.Load(), PausedCount: len(e.paused),
+		Inhibiting: hold, PausedCount: len(e.paused),
 		Net: e.net,
 	}
 	e.mu.Unlock()
@@ -369,11 +362,13 @@ func describe(cfg Config, hold, lid, cooling, lowBat bool, agents []string, temp
 	case hold && lid && len(agents) > 0:
 		return "awake", "Lid closed. Your agents are still working.", "Running: " + strings.Join(agents, ", ") + "."
 	case hold && lid:
-		return "awake", "Lid closed. Staying awake.", "Always awake is on, so nothing will put this laptop to sleep."
+		return "awake", "Lid closed. Staying awake.", "The sleep lock is active. Safety limits still apply."
 	case hold && len(agents) > 0:
 		return "awake", "Awake. You can close the lid any time.", "Running: " + strings.Join(agents, ", ") + "."
 	case hold:
 		return "awake", "Awake. You can close the lid any time.", "Always awake is on."
+	case cfg.Mode == "on" || len(agents) > 0:
+		return "watching", "Sleep protection unavailable.", "Leave the lid open until Sahran has acquired the sleep lock."
 	default:
 		return "watching", "Waiting for an agent to start.", "Until then the laptop sleeps like normal."
 	}
@@ -389,69 +384,6 @@ func (e *Engine) sleepNow(cfg Config) {
 			e.log("warn", "Suspend request failed: "+err.Error())
 		}
 	}()
-}
-
-// ---- inhibitor ----
-
-func (e *Engine) acquireInhibit() {
-	if e.inh != nil && !e.inh.dead.Load() {
-		return
-	}
-	e.inh = nil
-	if time.Now().Before(e.inhBackoff) {
-		return
-	}
-	path, err := exec.LookPath("systemd-inhibit")
-	if err != nil {
-		if !e.warnedInh {
-			e.warnedInh = true
-			e.log("warn", "systemd-inhibit not found. Sahran cannot block sleep on this system.")
-		}
-		return
-	}
-	// If the lock keeps dying right away (e.g. logind is unavailable), stop hammering it.
-	now := time.Now()
-	recent := e.inhStarts[:0]
-	for _, t := range e.inhStarts {
-		if now.Sub(t) < 30*time.Second {
-			recent = append(recent, t)
-		}
-	}
-	e.inhStarts = append(recent, now)
-	if len(e.inhStarts) > 3 {
-		e.inhBackoff = now.Add(time.Minute)
-		e.inhStarts = nil
-		e.log("warn", "Sleep lock keeps failing. Is systemd-logind running? Retrying in a minute.")
-		return
-	}
-	cmd := exec.Command(path, "--what=handle-lid-switch:sleep", "--who=sahran",
-		"--why=AI agents are running", "--mode=block", "sleep", "infinity")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		e.log("warn", "Could not block sleep: "+err.Error())
-		return
-	}
-	in := &inhibitor{cmd: cmd}
-	go func() { _ = cmd.Wait(); in.dead.Store(true) }()
-	e.inh = in
-	if !e.inhLogged {
-		e.inhLogged = true
-		e.log("info", "Sleep is now blocked.")
-	}
-}
-
-func (e *Engine) releaseInhibit() {
-	if e.inh == nil {
-		return
-	}
-	if !e.inh.dead.Load() && e.inh.cmd.Process != nil {
-		_ = syscall.Kill(-e.inh.cmd.Process.Pid, syscall.SIGTERM)
-	}
-	e.inh = nil
-	if e.inhLogged {
-		e.inhLogged = false
-		e.log("info", "Sleep is allowed again.")
-	}
 }
 
 // ---- pausing apps / power profile ----
