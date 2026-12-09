@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+- Authenticate local API requests and unlock the browser from `sahran ui` or the Omarchy widget using one-time launches.
+- Report sleep protection only after the system confirms the lock, and keep rapid mode changes from triggering failure backoff.
+- Keep the next home Wi-Fi scan eligible while hotspot activation is still in progress.
+- Discover the running daemon within the selected configuration profile and explain profile or port mismatches.
+- Journal process pauses and use pidfds for recovery on supported kernels.
+- Serialize config writes, hide agent command arguments and add server timeouts.
+- Add installer safeguards and a daemon smoke test.
+- Prepare AUR packaging and an experimental Omarchy widget.
+
 ## 0.3.0
 - `t3code` and `claude-desktop` are watched by default.
 - Helper daemons that outlive the session (`codex app-server`, `opencode serve`) are ignored by default. If a `serve` session should keep the laptop awake, remove `serve` from `ignore_args` in Settings.

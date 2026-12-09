@@ -58,6 +58,7 @@ func loadConfig() Config {
 	if b, err := os.ReadFile(configPath()); err == nil {
 		if err := json.Unmarshal(b, &c); err != nil {
 			fmt.Fprintln(os.Stderr, "sahran: ignoring corrupt config, using defaults:", err)
+			c = defaultConfig()
 		}
 	}
 	c.sanitize()
@@ -73,11 +74,23 @@ func (c Config) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".config-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
 }
 
 func cleanList(in []string) []string {

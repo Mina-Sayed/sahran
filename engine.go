@@ -47,14 +47,11 @@ type Status struct {
 	Events      []Event     `json:"events"`
 }
 
-type inhibitor struct {
-	cmd  *exec.Cmd
-	dead atomic.Bool
-}
-
 // Engine owns all side effects. Only the loop goroutine touches the "loop-owned"
 // fields; everything shared with the HTTP server is behind mu.
 type Engine struct {
+	apiToken string // immutable after daemon initialization
+
 	mu      sync.Mutex
 	cfg     Config
 	st      Status
@@ -64,7 +61,7 @@ type Engine struct {
 
 	// loop-owned
 	inh         *inhibitor
-	paused      map[int]bool
+	paused      map[int]uint64
 	saverOn     bool
 	prevProfile string
 	cooling     bool
@@ -75,21 +72,25 @@ type Engine struct {
 	prevAgents  map[string]bool
 	dismissed   map[int]uint64 // guarded by mu
 	lastAgents  []AgentProc    // guarded by mu
-	warnedInh   bool
-	inhLogged   bool
-	inhStarts   []time.Time
+	inhFailures []time.Time
 	inhBackoff  time.Time
 	net         NetInfo
+	netCtx      context.Context
+	netCancel   context.CancelFunc
+	netWG       sync.WaitGroup
 	netBusy     atomic.Bool  // a hotspot/home switch is running in the background
 	netBackoff  atomic.Int64 // unix time before which a return home is not retried
 }
 
 func newEngine(cfg Config) *Engine {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Engine{
+		netCtx:     ctx,
+		netCancel:  cancel,
 		cfg:        cfg,
 		started:    time.Now(),
 		kick:       make(chan struct{}, 1),
-		paused:     map[int]bool{},
+		paused:     map[int]uint64{},
 		prevAgents: map[string]bool{},
 		dismissed:  map[int]uint64{},
 	}
@@ -98,7 +99,11 @@ func newEngine(cfg Config) *Engine {
 func (e *Engine) getCfg() Config {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.cfg
+	c := e.cfg
+	c.AgentProcs = append([]string{}, c.AgentProcs...)
+	c.IgnoreArgs = append([]string{}, c.IgnoreArgs...)
+	c.PauseApps = append([]string{}, c.PauseApps...)
+	return c
 }
 
 func (e *Engine) log(level, text string) {
@@ -112,7 +117,11 @@ func (e *Engine) log(level, text string) {
 	fmt.Printf("%s [%s] %s\n", time.Now().Format("15:04:05"), level, text)
 	if notify {
 		if p, err := exec.LookPath("notify-send"); err == nil {
-			_ = exec.Command(p, "-a", "sahran", "-i", "weather-clear-night", "sahran", text).Start()
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(ctx, p, "-a", "sahran", "-i", "weather-clear-night", "sahran", text).Run()
+			}()
 		}
 	}
 }
@@ -148,15 +157,20 @@ func (e *Engine) SetMode(mode string) error {
 	}
 	e.mu.Lock()
 	changed := e.cfg.Mode != mode
-	e.cfg.Mode = mode
 	cfg := e.cfg
+	cfg.Mode = mode
+	if err := cfg.save(); err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	e.cfg = cfg
 	e.mu.Unlock()
 	if changed {
 		names := map[string]string{"auto": "Auto", "on": "Always awake", "off": "Off"}
 		e.log("info", "Mode set to "+names[mode]+".")
 	}
 	e.kickNow()
-	return cfg.save()
+	return nil
 }
 
 func (e *Engine) SetConfig(c Config) error {
@@ -164,6 +178,10 @@ func (e *Engine) SetConfig(c Config) error {
 	e.mu.Lock()
 	c.Port = e.cfg.Port // port changes need a restart; keep the live one until then
 	old := e.cfg
+	if err := c.save(); err != nil {
+		e.mu.Unlock()
+		return err
+	}
 	e.cfg = c
 	e.mu.Unlock()
 	if old.Mode != c.Mode {
@@ -171,7 +189,7 @@ func (e *Engine) SetConfig(c Config) error {
 	}
 	e.log("info", "Settings saved.")
 	e.kickNow()
-	return c.save()
+	return nil
 }
 
 // ---- main loop ----
@@ -193,6 +211,8 @@ func (e *Engine) loop(ctx context.Context) {
 }
 
 func (e *Engine) shutdown() {
+	e.netCancel()
+	e.netWG.Wait()
 	e.releaseInhibit()
 	e.resumeApps(e.getCfg(), false)
 }
@@ -221,16 +241,20 @@ func (e *Engine) tick() {
 	active := cfg.Mode == "on" || (cfg.Mode == "auto" && len(agents) > 0)
 
 	// safety nets: only matter when we are the reason the laptop is awake
-	if e.cooling && temp <= cfg.ResumeTemp {
+	if e.cooling && temp > 0 && temp <= cfg.ResumeTemp {
 		e.cooling = false
 		e.log("info", fmt.Sprintf("Cooled down to %d°C. Back to normal.", temp))
 	}
 	if e.lowBat && (!onBatt || batt > cfg.MinBattery+5) {
 		e.lowBat = false
 	}
-	if active && lid && !e.cooling && temp >= cfg.MaxTemp {
+	if active && lid && !e.cooling && (temp <= 0 || temp >= cfg.MaxTemp) {
 		e.cooling = true
-		e.log("warn", fmt.Sprintf("Laptop is at %d°C with the lid closed. Going to sleep to cool down.", temp))
+		if temp <= 0 {
+			e.log("warn", "Temperature unavailable with lid closed. Releasing sleep inhibition for safety.")
+		} else {
+			e.log("warn", fmt.Sprintf("Laptop is at %d°C with the lid closed. Requesting suspend.", temp))
+		}
 		e.sleepNow(cfg)
 	}
 	if active && lid && !e.lowBat && hasBatt && onBatt && batt <= cfg.MinBattery {
@@ -245,6 +269,7 @@ func (e *Engine) tick() {
 	} else {
 		e.releaseInhibit()
 	}
+	hold = hold && e.sleepingBlocked()
 	if hold && lid {
 		e.pauseApps(cfg, procs)
 	} else {
@@ -258,7 +283,7 @@ func (e *Engine) tick() {
 		Mode: cfg.Mode, State: state, Headline: head, Detail: detail,
 		LidClosed: lid, Agents: agents, AgentProcs: aps, TempC: temp, MaxTemp: cfg.MaxTemp, ResumeTemp: cfg.ResumeTemp,
 		HasBattery: hasBatt, Battery: batt, OnBattery: onBatt,
-		Inhibiting: e.inh != nil && !e.inh.dead.Load(), PausedCount: len(e.paused),
+		Inhibiting: hold, PausedCount: len(e.paused),
 		Net: e.net,
 	}
 	e.mu.Unlock()
@@ -330,18 +355,20 @@ func describe(cfg Config, hold, lid, cooling, lowBat bool, agents []string, temp
 	case cfg.Mode == "off":
 		return "off", "Sahran is off.", "Your laptop sleeps normally when you close the lid."
 	case cooling:
-		return "cooling", "Too hot, so the laptop is sleeping.",
+		return "cooling", "Thermal safeguard: sleep is allowed.",
 			fmt.Sprintf("The CPU reached %d°C. Sahran steps back in once it drops below %d°C.", temp, cfg.ResumeTemp)
 	case lowBat:
-		return "cooling", "Battery is low, so the laptop is sleeping.", "Plug in and sahran picks up where it left off."
+		return "cooling", "Battery is low; sleep is allowed.", "Plug in and sahran picks up where it left off."
 	case hold && lid && len(agents) > 0:
 		return "awake", "Lid closed. Your agents are still working.", "Running: " + strings.Join(agents, ", ") + "."
 	case hold && lid:
-		return "awake", "Lid closed. Staying awake.", "Always awake is on, so nothing will put this laptop to sleep."
+		return "awake", "Lid closed. Staying awake.", "The sleep lock is active. Safety limits still apply."
 	case hold && len(agents) > 0:
 		return "awake", "Awake. You can close the lid any time.", "Running: " + strings.Join(agents, ", ") + "."
 	case hold:
 		return "awake", "Awake. You can close the lid any time.", "Always awake is on."
+	case cfg.Mode == "on" || len(agents) > 0:
+		return "watching", "Sleep protection unavailable.", "Leave the lid open until Sahran has acquired the sleep lock."
 	default:
 		return "watching", "Waiting for an agent to start.", "Until then the laptop sleeps like normal."
 	}
@@ -350,70 +377,13 @@ func describe(cfg Config, hold, lid, cooling, lowBat bool, agents []string, temp
 func (e *Engine) sleepNow(cfg Config) {
 	e.releaseInhibit()
 	e.resumeApps(cfg, true)
-	go func() { _ = exec.Command("systemctl", "suspend").Run() }()
-}
-
-// ---- inhibitor ----
-
-func (e *Engine) acquireInhibit() {
-	if e.inh != nil && !e.inh.dead.Load() {
-		return
-	}
-	e.inh = nil
-	if time.Now().Before(e.inhBackoff) {
-		return
-	}
-	path, err := exec.LookPath("systemd-inhibit")
-	if err != nil {
-		if !e.warnedInh {
-			e.warnedInh = true
-			e.log("warn", "systemd-inhibit not found. Sahran cannot block sleep on this system.")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(ctx, "systemctl", "suspend").Run(); err != nil {
+			e.log("warn", "Suspend request failed: "+err.Error())
 		}
-		return
-	}
-	// If the lock keeps dying right away (e.g. logind is unavailable), stop hammering it.
-	now := time.Now()
-	recent := e.inhStarts[:0]
-	for _, t := range e.inhStarts {
-		if now.Sub(t) < 30*time.Second {
-			recent = append(recent, t)
-		}
-	}
-	e.inhStarts = append(recent, now)
-	if len(e.inhStarts) > 3 {
-		e.inhBackoff = now.Add(time.Minute)
-		e.inhStarts = nil
-		e.log("warn", "Sleep lock keeps failing. Is systemd-logind running? Retrying in a minute.")
-		return
-	}
-	cmd := exec.Command(path, "--what=handle-lid-switch:sleep", "--who=sahran",
-		"--why=AI agents are running", "--mode=block", "sleep", "infinity")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		e.log("warn", "Could not block sleep: "+err.Error())
-		return
-	}
-	in := &inhibitor{cmd: cmd}
-	go func() { _ = cmd.Wait(); in.dead.Store(true) }()
-	e.inh = in
-	if !e.inhLogged {
-		e.inhLogged = true
-		e.log("info", "Sleep is now blocked.")
-	}
-}
-
-func (e *Engine) releaseInhibit() {
-	if e.inh == nil {
-		return
-	}
-	if !e.inh.dead.Load() && e.inh.cmd.Process != nil {
-		_ = syscall.Kill(-e.inh.cmd.Process.Pid, syscall.SIGTERM)
-	}
-	e.inh = nil
-	if e.inhLogged {
-		e.inhLogged = false
-		e.log("info", "Sleep is allowed again.")
-	}
+	}()
 }
 
 // ---- pausing apps / power profile ----
@@ -426,9 +396,22 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 	me := os.Getpid()
 	before := len(e.paused)
 	for _, p := range procs {
-		if want[p.comm] && p.pid != me && !e.paused[p.pid] {
-			if syscall.Kill(p.pid, syscall.SIGSTOP) == nil {
-				e.paused[p.pid] = true
+		if !want[p.comm] || p.pid == me || p.state == 'T' || p.state == 't' || p.state == 'Z' || p.start == 0 {
+			continue
+		}
+		if start, ok := e.paused[p.pid]; ok && start == p.start {
+			continue
+		}
+		e.paused[p.pid] = p.start
+		if err := writePaused(e.paused); err != nil {
+			delete(e.paused, p.pid)
+			e.log("warn", "Cannot journal process pause: "+err.Error())
+			continue
+		}
+		if err := signalProcess(p.pid, p.start, syscall.SIGSTOP); err != nil {
+			delete(e.paused, p.pid)
+			if err := writePaused(e.paused); err != nil {
+				e.log("warn", "Cannot update pause journal: "+err.Error())
 			}
 		}
 	}
@@ -437,9 +420,11 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 	}
 	if cfg.PowerSaver && !e.saverOn {
 		if p, err := exec.LookPath("powerprofilesctl"); err == nil {
-			if out, err := exec.Command(p, "get").Output(); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if out, err := exec.CommandContext(ctx, p, "get").Output(); err == nil {
 				e.prevProfile = strings.TrimSpace(string(out))
-				if exec.Command(p, "set", "power-saver").Run() == nil {
+				if exec.CommandContext(ctx, p, "set", "power-saver").Run() == nil {
 					e.saverOn = true
 				}
 			}
@@ -448,14 +433,17 @@ func (e *Engine) pauseApps(cfg Config, procs []proc) {
 }
 
 func (e *Engine) resumeApps(cfg Config, announce bool) {
-	n := len(e.paused)
-	for pid := range e.paused {
-		_ = syscall.Kill(pid, syscall.SIGCONT)
+	n, err := restorePaused(e.paused)
+	if err != nil {
+		e.log("warn", "Process recovery: "+err.Error())
 	}
-	e.paused = map[int]bool{}
 	if e.saverOn {
 		if p, err := exec.LookPath("powerprofilesctl"); err == nil && e.prevProfile != "" {
-			_ = exec.Command(p, "set", e.prevProfile).Run()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if out, err := exec.CommandContext(ctx, p, "get").Output(); err == nil && strings.TrimSpace(string(out)) == "power-saver" {
+				_ = exec.CommandContext(ctx, p, "set", e.prevProfile).Run()
+			}
 		}
 		e.saverOn = false
 	}
@@ -464,29 +452,18 @@ func (e *Engine) resumeApps(cfg Config, announce bool) {
 	}
 }
 
-// resumeAll is used by `sahran resume` as a safety net after a crash.
-func resumeAll(cfg Config) int {
-	want := map[string]bool{}
-	for _, a := range cfg.PauseApps {
-		want[a] = true
-	}
-	n := 0
-	for _, p := range scanProcs() {
-		if want[p.comm] && syscall.Kill(p.pid, syscall.SIGCONT) == nil {
-			n++
-		}
-	}
-	return n
-}
-
 // ---- network fallback ----
 
 func nmcli(timeout time.Duration, args ...string) (string, error) {
+	return nmcliContext(context.Background(), timeout, args...)
+}
+
+func nmcliContext(parent context.Context, timeout time.Duration, args ...string) (string, error) {
 	p, err := exec.LookPath("nmcli")
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, p, args...).Output()
 	if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
@@ -576,14 +553,14 @@ func (e *Engine) netStep(cfg Config, watch bool) {
 	}
 	e.net = NetInfo{Online: online, Connection: name, OnHotspot: onHot, HotspotSet: cfg.HotspotConn != ""}
 	if cfg.HotspotConn == "" || !watch {
+		e.fails = 0
 		return
 	}
 	if online {
 		e.fails = 0
 		if onHot && cfg.PreferredConn != "" && time.Since(e.lastReturn) > 5*time.Minute &&
-			time.Now().Unix() >= e.netBackoff.Load() {
+			time.Now().Unix() >= e.netBackoff.Load() && e.tryReturnHome(cfg) {
 			e.lastReturn = time.Now()
-			e.tryReturnHome(cfg)
 		}
 		return
 	}
@@ -601,10 +578,16 @@ func (e *Engine) tryHotspot(cfg Config) {
 	if !e.netBusy.CompareAndSwap(false, true) {
 		return
 	}
+	e.netWG.Add(1)
 	go func() {
+		defer e.netWG.Done()
 		defer e.netBusy.Store(false)
+		current := e.getCfg()
+		if e.netCtx.Err() != nil || current.Mode == "off" || current.HotspotConn != cfg.HotspotConn {
+			return
+		}
 		e.log("warn", "Internet is down. Switching to your hotspot, "+cfg.HotspotConn+".")
-		if _, err := nmcli(30*time.Second, "connection", "up", cfg.HotspotConn); err != nil {
+		if _, err := nmcliContext(e.netCtx, 30*time.Second, "connection", "up", "id", cfg.HotspotConn); err != nil {
 			e.log("warn", "Could not reach the hotspot. Turn it on from your phone.")
 		} else {
 			e.log("info", "Connected to "+cfg.HotspotConn+".")
@@ -612,26 +595,38 @@ func (e *Engine) tryHotspot(cfg Config) {
 	}()
 }
 
-func (e *Engine) tryReturnHome(cfg Config) {
+func (e *Engine) tryReturnHome(cfg Config) bool {
 	if !e.netBusy.CompareAndSwap(false, true) {
-		return
+		return false
 	}
+	e.netWG.Add(1)
 	go func() {
+		defer e.netWG.Done()
 		defer e.netBusy.Store(false)
-		ssid, _ := nmcli(4*time.Second, "-g", "802-11-wireless.ssid", "connection", "show", cfg.PreferredConn)
+		if e.netCtx.Err() != nil || e.getCfg().Mode == "off" {
+			return
+		}
+		ssid, _ := nmcliContext(e.netCtx, 4*time.Second, "-g", "802-11-wireless.ssid", "connection", "show", "id", cfg.PreferredConn)
 		if ssid == "" {
 			return
 		}
-		list, _ := nmcli(15*time.Second, "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes")
+		list, _ := nmcliContext(e.netCtx, 15*time.Second, "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes")
 		for _, l := range strings.Split(list, "\n") {
 			if unescapeNM(l) == ssid {
+				current := e.getCfg()
+				if current.Mode == "off" || current.PreferredConn != cfg.PreferredConn || current.HotspotConn != cfg.HotspotConn {
+					return
+				}
 				e.log("info", "Home Wi-Fi is back. Switching to "+cfg.PreferredConn+".")
-				if _, err := nmcli(30*time.Second, "connection", "up", cfg.PreferredConn); err != nil {
+				if _, err := nmcliContext(e.netCtx, 30*time.Second, "connection", "up", "id", cfg.PreferredConn); err != nil {
 					e.log("warn", "Could not switch to "+cfg.PreferredConn+": "+err.Error()+". Trying again in 15 minutes.")
 					e.netBackoff.Store(time.Now().Add(15 * time.Minute).Unix())
+				} else {
+					e.log("info", "Connected to "+cfg.PreferredConn+".")
 				}
 				break
 			}
 		}
 	}()
+	return true
 }

@@ -118,3 +118,21 @@ Issues and PRs are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Maint
 
 ## Credits
 Display, Amiri and Lato (SIL Open Font License). See [docs/logo](docs/logo).
+
+### Dashboard authentication
+
+Open the dashboard with `sahran ui` or left-click Sahran in the Omarchy bar. The dashboard stays unlocked across refreshes in that tab. After a daemon restart or session expiry, launch it again from the CLI or bar. A direct visit to the dashboard URL shows the locked page. `sahran token` is for scripts that use the local HTTP API. Keep its output private.
+
+The CLI and daemon use the same configuration directory when they inherit the same `XDG_CONFIG_HOME` (`~/.config` when unset). If your terminal overrides it and the systemd service uses the default, run `env -u XDG_CONFIG_HOME sahran status` or `env -u XDG_CONFIG_HOME sahran ui`. For a separate test profile, set the same `XDG_CONFIG_HOME` for the foreground daemon and its CLI commands, and configure a free loopback port for that profile.
+
+Process recovery uses a private journal on supported Linux kernels (pidfd support required). If recovery is needed, stop the user service first, then run `sahran resume`. It restores only journaled processes, not every matching application.
+
+### Native Omarchy plugin (experimental)
+
+After merging and validating the integration, users of the Quattro shell can add Sahran directly from this repository:
+
+```sh
+omarchy plugin add https://github.com/Mina-Sayed/sahran.git --enable
+```
+
+Install the Sahran daemon separately. Left click opens the dashboard; right click toggles Auto/Off. See [integration notes](packaging/omarchy/README.md). This is not a claim of marketplace acceptance.
